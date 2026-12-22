@@ -16,7 +16,7 @@ def a2():
     for f in (.1, .2, .3, .4, .5): move(X(f), y, .05)
     up(); time.sleep(2); im = shot("A2-拖到6分"); s = second(A, LONG, im); ok("A2", "拖到 6:00 有画面、数字对得上", abs(s[2] - 360) < 12 and abs(s[0] - s[2]) < 1.6 and s[1] < 40, s)
     x = sh("find /tmp/.mount_*/ -name 'libgstvideoparsersbad.so'")[1]; ok("A2", "包里带着 videoparsersbad", "libgstvideoparsersbad.so" in x, x); key("esc", gap=1)
-    A.open("^enc"); A.wait("(__pl()||{}).status==='ready'", 12); move(*A.xy(A.rect(".pl-stage"))); A.click(".pl-bar button", "^Play$") if A.pl()["paused"] else None; time.sleep(3); im = shot("A3-加密M3U8"); v = A.pl()["v"]; pic = flat(picture(A, im)); ok("A3", "加密的 M3U8 能放", v["t"] > 1 and pic[1] > 10, [v["t"], pic])
+    A.small("^enc"); move(*A.xy(A.rect(".pl-stage"))); A.click(".pl-bar button", "^Play$") if A.pl()["paused"] else None; time.sleep(3); im = shot("A3-加密M3U8"); v = A.pl()["v"]; pic = flat(picture(A, im)); ok("A3", "加密的 M3U8 能放", v["t"] > 1 and pic[1] > 10, [v["t"], pic])
     ok("A3", "退出后没有残留进程", A.quit() and "captae" not in kit("procs").lower().replace("captae、", ""), kit("procs"))
 serve(); step("A1", a1)
 import lib; lib.FF = ROOT / "tools/ffmpeg"; step("A2", a2); finish()

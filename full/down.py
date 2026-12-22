@@ -12,7 +12,7 @@ def dl1():
 
 def fmt(label, more=False):
     A.nav("Downloads"); A.click(".cp-composer .end button", "Best quality|Audio only|1080p|720p"); time.sleep(.5)
-    if more: A.click("[role=menu] [role^=menuitem]", "^Other formats$"); time.sleep(.6); 
+    if more: A.hover("[role=menu] [role^=menuitem]", "^Other formats$"); time.sleep(.8); 
     shot("DL2-保存成菜单" + ("-其他格式" if more else "")); A.click("[role=menu] [role^=menuitem]", "^" + label, i=-1); time.sleep(.5)
 
 def dl2():
@@ -20,7 +20,7 @@ def dl2():
     f = [n for n, s in files() if n.startswith("Rabbit test")]; ok("DL2", "先后下 AAC、MP3，两个文件都在", a[0] and b[0] and any(n.endswith(".m4a") for n in f) and any(n.endswith(".mp3") for n in f), {"文件": f, "最新": latest(2)})
 
 def playable(title, no, name):
-    A.open(title); A.wait("['ready','cant'].includes((__pl()||{}).status)", 14, "预览"); p = A.pl()
+    p = A.small(title)
     if p["status"] == "ready" and p["paused"]: move(*A.xy(A.rect(".pl-stage"))); A.click(".pl-bar button", "^Play$")
     time.sleep(3); im = shot(no + "-播放"); p = A.pl(); v = p.get("v") or {}; pic = flat(picture(A, im)) if v.get("w") else None
     ok(no, name, p["status"] == "ready" and v["t"] > 1 and pic and pic[1] > 10, {"状态": p["status"], "时间": v.get("t"), "帧": v.get("frames"), "亮度和起伏": pic, "写的": p.get("cant")})

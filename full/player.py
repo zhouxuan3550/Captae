@@ -21,7 +21,7 @@ def material():
     print(kit("lib", DATA))
 
 def pv1():
-    A.open("^long"); A.wait("(__pl()||{}).status==='ready'", 12, "小预览")
+    A.small("^long")
     a = A.pl(); move(*A.xy(A.rect(".pl-stage"))); time.sleep(.3)
     if a["paused"]: A.click(".pl-bar button", "^Play$")
     t0 = A.pl()["v"]["t"]; time.sleep(3); b = A.pl(); shot("PV1-小预览")
@@ -81,7 +81,7 @@ def pv2_fmt():
     for f in ["src.mov", "hevc.mp4", "h264.mkv", "ep1.mp3"]:
         r = A.get(SITE + f, 90)
         if not r[0]: ok("PV2", f"{f} 下载", False, r[1]); continue
-        A.open("^" + f.split(".")[0]); shows = []; t0 = time.time(); played = False
+        A.open("^" + f.split(".")[0]); shows = []; t0 = time.time(); played = False; A.has(".pl") or A.click(".lib-preview .lib-play:not(.lib-bigbtn)")
         while time.time() - t0 < 12:
             p = A.pl()
             if p.get("status") == "ready" and p["paused"] and not played: move(*A.xy(A.rect(".pl-stage"))); A.click(".pl-bar button", "^Play$"); played = True

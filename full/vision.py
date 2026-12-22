@@ -3,7 +3,7 @@ from lib import *
 A = App(); SYS = Path(os.environ["SystemRoot"]) / "System32"; DLLS = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]
 clean = dict(os.environ, PATH=";".join([str(SYS), os.environ["SystemRoot"], str(SYS / "Wbem"), str(SYS / "WindowsPowerShell" / "v1.0")]))
 def panel():
-    A.click(".cp-side button", "^Settings$"); A.rect("label, .ui-sw__row, b", "^Visual search$"); time.sleep(.8)
+    A.click(".cp-side button", "^Settings$"); A.rect(".ui-sw__label", "^Visual search$"); time.sleep(.8)
 def row(): return A.js("(()=>{const h=[...document.querySelectorAll('.cp-set-h')].find(e=>e.innerText==='Search');return h?h.nextElementSibling.innerText:null})()")
 def hide():
     print(kit("vcrt"))

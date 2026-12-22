@@ -48,7 +48,7 @@ await T('EX1', async () => {
 });
 await T('EX2', async () => {
   const p = await b.newPage(); const c = await p.createCDPSession(); await c.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: OUT, eventsEnabled: true }).catch(() => 0);
-  await p.goto('https://x.com/Spectromachina/status/2126513834110128330', { waitUntil: 'domcontentloaded', timeout: 60000 }); await sleep(12000); await shot(p, 'EX2-帖子'); const n = await p.evaluate(() => document.querySelectorAll('article captae-nb').length);
+  await p.setViewport({ width: 1400, height: 1300 }); /* 没登录时 X 从底下升起一块透明层，窗口矮了会盖住帖子的按钮那一排 */ await p.goto('https://x.com/Spectromachina/status/2126513834110128330', { waitUntil: 'domcontentloaded', timeout: 60000 }); await sleep(12000); await shot(p, 'EX2-帖子'); const n = await p.evaluate(() => document.querySelectorAll('article captae-nb').length);
   if (!n) return ok('EX2', 'X 图片帖（没登录看不到，或者没有按钮）', (await p.evaluate(() => document.querySelectorAll('article').length)) ? false : null, await p.evaluate(() => document.body.innerText.slice(0, 300)));
   await click(p, x => x.host === 'CAPTAE-NB' && x.tag === 'BUTTON'); await sleep(2500); await shot(p, 'EX2-菜单'); console.log('菜单', await say(p));
   const go = await click(p, x => x.host === 'CAPTAE-UI' && x.tag === 'BUTTON' && /(2 (images|photos|pictures))|all|download 2/i.test(x.text + x.label)); let s = ''; for (let i = 0; i < 40; i++) { await sleep(500); s = await say(p); if (/saved|done|downloaded|complete/i.test(s)) break; }

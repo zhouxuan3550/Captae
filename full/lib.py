@@ -22,6 +22,8 @@ else:
     EXE, FF, FP = Path("/usr/bin/captae-desktop"), APP / "ffmpeg", APP / "ffprobe"
 
 def sh(cmd, timeout=120, **k):
+    # 工作流用的是 PowerShell 7，它的模块目录传给系统自带的 PowerShell 5 时，5 的自带命令（Get-FileHash 这些）会加载不出来
+    if WIN and isinstance(cmd, list) and cmd[0] == "powershell": k.setdefault("env", {a: b for a, b in os.environ.items() if a.upper() != "PSMODULEPATH"})
     r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, timeout=timeout, **k)
     return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace").strip()
 
@@ -163,7 +165,7 @@ class App:
         r = self.rect(sel, text, scope, i, sec); move(*self.xy(r, fx, fy)); return r
     def click(self, sel, text=None, scope=None, i=0, sec=8, fx=.5, fy=.5, n=1):
         r = self.hover(sel, text, scope, i, sec, fx, fy); time.sleep(0.08)
-        for _ in range(n): down(); up(); time.sleep(0.06)
+        for _ in range(n): down(); time.sleep(0.06); up(); time.sleep(0.06)
         time.sleep(0.25); return r
     def has(self, sel, text=None, scope=None): return self.js(f"__q({json.dumps(sel)},{json.dumps(text)},{json.dumps(scope)}).length")
     def pl(self): return self.js("__pl()") or {}
@@ -188,34 +190,45 @@ class App:
 
     # ---- 下载 ----
     def jobs(self): return self.js("[...document.querySelectorAll('.cp-job[data-id]')].map(e=>e.dataset.id)") or []
+    def tabs(self):
+        """下载页三个页签上的数字：完成的、失败的任务各自挪到自己的页签，「进行中」里就没有了"""
+        t = self.js("(__q('.cp-topbar')[0]||{}).innerText") or ""
+        n = lambda w: int((re.search(w + r"\s*(?:" + w + r")?\s*(\d+)", t) or [0, 0])[1])
+        return n("Completed"), n("Failed")
+    def tab(self, name): self.click(".cp-topbar button, .cp-topbar [role=radio], .cp-topbar label", f"^{name}"); time.sleep(0.5)
     def paste(self, url):
-        self.nav("Downloads"); old = set(self.jobs())
+        self.nav("Downloads"); self.before = self.tabs()
         self.click('.cp-composer input[aria-label="Link"]'); key("ctrl+a"); typ(url); time.sleep(0.4)
         got = self.js("document.querySelector('.cp-composer input').value")
         if got != url: print("输入框里的字不一样，直接填：", got); self.js(f"(()=>{{const i=document.querySelector('.cp-composer input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,{json.dumps(url)});i.dispatchEvent(new Event('input',{{bubbles:true}}));return 1}})()")
         key("enter")
-        for _ in range(240):
-            new = [j for j in self.jobs() if j not in old]
-            if new: return new[0]
-            time.sleep(0.25)
-        shot("没加进下载"); raise TimeoutError(f"没加进下载：{url}；{self.text('main', 600)}")
-    def job(self, jid): return self.js(f"(()=>{{const e=document.querySelector('.cp-job[data-id=\"'+{json.dumps(jid)}+'\"]');if(!e)return null;const s=e.querySelector('.cp-stats .ok'),f=e.querySelector('.cp-note[data-tone=err],.cp-note[data-tone=warn],.cp-note[data-tone=wait]');return {{done:!!s&&!e.querySelector('.pct'),fail:f?f.innerText:null,pick:!!e.querySelector('.cp-pickfoot,.cp-entries'),text:e.innerText.slice(0,400)}}}})()")
+    def job(self, jid): return self.js(f"(()=>{{const e=document.querySelector('.cp-job[data-id=\"'+{json.dumps(jid)}+'\"]');return e&&e.innerText.slice(0,900)}})()") or ""
     def get(self, url, sec=120):
         """粘链接、下完。返回 (成没成, 任务行上的字, 秒数)"""
-        t = time.time(); jid = self.paste(url); j = None
+        t = time.time(); self.paste(url); self.last = None; seen = ""
         while time.time() - t < sec:
-            j = self.job(jid)
-            if j and (j["done"] or j["fail"]): break
-            if j and j["pick"] and self.has(".cp-pickfoot .cp-link"): self.click(".cp-pickfoot .cp-link")
-            time.sleep(0.5)
-        self.last = jid; return bool(j and j["done"]), (j or {}).get("text", ""), round(time.time() - t, 1)
+            c, f = self.tabs()
+            if c > self.before[0] or f > self.before[1]:
+                good = c > self.before[0]; self.tab("Completed" if good else "Failed"); j = self.jobs(); self.last = j[0] if j else None
+                return good, self.job(self.last) if j else "", round(time.time() - t, 1)
+            j = self.jobs(); seen = self.job(j[0]) if j else seen
+            if self.has(".cp-pickfoot button", "^Download"): self.click(".cp-pickfoot button", "^Download")
+            time.sleep(0.4)
+        shot("没下完"); return False, "没等到下完：" + (seen or self.text("main", 500)), round(time.time() - t, 1)
 
     # ---- 素材库 ----
     def open(self, title):
         self.nav("Library"); self.click(".lib-tile", title); time.sleep(0.8)
+    def small(self, title):
+        """右边的小预览：先是封面和两个圆按钮，点了播放才有播放器"""
+        self.open(title)
+        if not self.has(".pl"): self.click(".lib-preview .lib-play:not(.lib-bigbtn)")
+        return self.wait("(p=>p&&['ready','cant'].includes(p.status)&&p)(__pl())", 14, "小预览能放")
     def big(self, title):
-        self.open(title); self.wait("(__pl()||{}).status==='ready'", 12, "小预览能放")
-        move(*self.xy(self.rect(".pl-stage"))); self.click(".pl-bar button", "^Expand$"); return self.wait("(p=>p&&p.size==='big'&&p.status==='ready'&&p)(__pl())", 12, "放大页")
+        self.open(title)
+        if self.has(".lib-preview .lib-bigbtn"): self.click(".lib-preview .lib-bigbtn")
+        else: move(*self.xy(self.rect(".pl-stage"))); self.click(".pl-bar button", "^Expand$")
+        return self.wait("(p=>p&&p.size==='big'&&p.status==='ready'&&p)(__pl())", 14, "放大页")
 
 def serve(app_ff=None):
     """做测试素材（一两分钟）、起本机测试网站"""

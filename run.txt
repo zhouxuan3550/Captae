@@ -1,2 +1,2 @@
-win: player down vision ext
+win: player down vision
 linux: player down appimage
