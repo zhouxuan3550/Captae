@@ -1,0 +1,47 @@
+# 试验：装上候选包、打开窗口、截图，看脚本能不能操作界面
+name: RC probe
+on:
+  push:
+    branches: ['test/rc-1.0']
+    paths: ['probe/**', '.github/workflows/probe.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  PKG_RUN: '50982566773'
+  PYTHONUTF8: '1'
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - shell: pwsh
+        run: |
+          gh run download $env:PKG_RUN -R $env:GITHUB_REPOSITORY -n captae-windows -D pkg
+          Get-FileHash pkg\*.exe | Format-List
+          pip install --quiet websocket-client pillow pyautogui
+          python probe\win.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: probe-windows, path: out, retention-days: 3 }
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - run: |
+          gh run download "$PKG_RUN" -R "$GITHUB_REPOSITORY" -n captae-linux -D pkg
+          find pkg -type f -exec sha256sum {} +
+          dpkg -l | grep -E 'gstreamer1.0-' | awk '{print $2,$3}' || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox xdotool scrot dbus-x11 webkit2gtk-driver fonts-noto-cjk > apt.log 2>&1 || tail -20 apt.log
+          sudo apt-get install -y ./pkg/deb/*.deb 2>&1 | tail -40
+          dpkg -l | grep -E 'gstreamer1.0-|captae' | awk '{print $1,$2,$3}'
+      - run: xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 probe/linux.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: probe-linux, path: out, retention-days: 3 }
