@@ -1,0 +1,72 @@
+# 1.0 候选包的补测：每个 job 一台干净机器，互不依赖，同时跑
+name: RC full
+on:
+  push:
+    branches: ['test/rc-1.0']
+    paths: ['full/**', 'kit/**', '.github/workflows/full.yml', 'run.txt']
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  PKG_RUN: '50982566773'
+  PYTHONUTF8: '1'
+jobs:
+  pick:
+    runs-on: ubuntu-22.04
+    outputs: { win: '${{ steps.p.outputs.win }}', linux: '${{ steps.p.outputs.linux }}' }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - id: p
+        run: |
+          # run.txt：两行，win: a b c / linux: a b c，只跑写着的
+          for k in win linux; do echo "$k=$(sed -n "s/^$k: *//p" run.txt | jq -Rc 'split(" ")|map(select(length>0))')" >> "$GITHUB_OUTPUT"; done
+  windows:
+    needs: pick
+    if: needs.pick.outputs.win != '[]'
+    strategy: { fail-fast: false, matrix: { s: '${{ fromJSON(needs.pick.outputs.win) }}' } }
+    name: win-${{ matrix.s }}
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: matrix.s == 'vision'
+        with: { persist-credentials: false, ref: rc/1.0, path: src }
+      - shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          gh run download $env:PKG_RUN -R $env:GITHUB_REPOSITORY -n captae-windows -D pkg
+          Get-FileHash pkg\*.exe | Format-List
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Format-List
+          pip install --quiet websocket-client pillow pyautogui
+          Start-Process (Get-Item pkg\*.exe).FullName -ArgumentList '/S' -Wait
+          if ('${{ matrix.s }}' -eq 'ext') { npm install --no-save --silent puppeteer-core@26.3.0 }
+      - shell: pwsh
+        run: python full\${{ matrix.s }}.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: 'win-${{ matrix.s }}', path: out, retention-days: 3 }
+  linux:
+    needs: pick
+    if: needs.pick.outputs.linux != '[]'
+    strategy: { fail-fast: false, matrix: { s: '${{ fromJSON(needs.pick.outputs.linux) }}' } }
+    name: linux-${{ matrix.s }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - run: |
+          gh run download "$PKG_RUN" -R "$GITHUB_REPOSITORY" -n captae-linux -D pkg
+          find pkg -type f -exec sha256sum {} +
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox xdotool scrot xclip dbus-x11 webkit2gtk-driver libfuse2 fonts-noto-cjk > apt.log 2>&1 || tail -20 apt.log
+          sudo apt-get install -y ./pkg/deb/*.deb 2>&1 | grep -E 'gstreamer1.0|captae|^E:' || true
+          pip3 install --quiet pillow
+      - run: xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash -c 'openbox & sleep 1; python3 full/${{ matrix.s }}.py'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: 'linux-${{ matrix.s }}', path: out, retention-days: 3 }
