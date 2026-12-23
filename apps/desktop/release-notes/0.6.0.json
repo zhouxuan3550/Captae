@@ -1,0 +1,53 @@
+{
+  "version": "0.6.0",
+  "notes": {
+    "zh-CN": [
+      "**深色模式与跟随系统**：在「设置 › 通用」可切换浅色、深色或跟随系统外观，桌面端窗口与浏览器插件面板同步适配",
+      "**素材库与下载管线全面提速**：优化 SQLite 索引与全文检索、桌面端解析结果缓存、音视频分流并行拉取与按需加载，界面更轻快",
+      "**常驻解析与主流站点直连加速**：新增 yt-dlp 常驻工作进程与 B 站、X、YouTube 原生快路径解析，大幅减少粘贴链接等待时间",
+      "**本地语音转写 GPU 加速**：支持通过 whisper.cpp（macOS 默认启用 Metal GPU 与 Flash Attention）本地转写并直连下载 GGML 模型，不可用时自动回退 faster-whisper"
+    ],
+    "en": [
+      "**Dark mode & System theme**: switch between Light, Dark, or Follow System in Settings › General, synced across desktop windows and the browser extension popup",
+      "**Faster library & downloads**: optimized SQLite indexing and full-text search, desktop probe caching, parallel HLS audio/video fetching, and lazy-loaded views",
+      "**Persistent parser & native fast-path**: added a persistent yt-dlp worker plus native Rust extractors for Bilibili, X, and YouTube to cut link inspection latency",
+      "**GPU-accelerated local transcription**: added whisper.cpp support (Metal GPU & Flash Attention on macOS) with direct GGML model downloads and automatic faster-whisper fallback"
+    ],
+    "zh-TW": [
+      "**深色模式與跟隨系統**：在「設定 › 一般」可切換淺色、深色或跟隨系統外觀，桌面端視窗與瀏覽器擴充功能面板同步適配",
+      "**素材庫與下載管線全面提速**：最佳化 SQLite 索引與全文檢索、桌面端解析結果快取、影音分流平行下載與按需載入，介面更流暢",
+      "**常駐解析與主流站點直連加速**：新增 yt-dlp 常駐工作行程與 B 站、X、YouTube 原生快路徑解析，大幅減少貼上連結等待時間",
+      "**本機語音轉寫 GPU 加速**：支援透過 whisper.cpp（macOS 預設啟用 Metal GPU 與 Flash Attention）本機轉寫並直接下載 GGML 模型，不可用時自動回退 faster-whisper"
+    ],
+    "ja": [
+      "**ダークモードとシステム連動**：「設定 › 一般」でライト・ダーク・システム設定に従うを切り替え可能。デスクトップ画面と拡張機能ポップアップの両方に対応",
+      "**ライブラリとダウンロードの高速化**：SQLite インデックス・全文検索、解析結果キャッシュ、HLS 映像・音声の並列取得、画面の遅延読み込みを最適化",
+      "**常駐パーサーと主要サイトの高速解析**：常駐 yt-dlp ワーカーと Bilibili・X・YouTube 向けネイティブ高速解析を追加し、リンク解析の待ち時間を大幅短縮",
+      "**ローカル文字起こしの GPU 高速化**：whisper.cpp（macOS では Metal GPU と Flash Attention を標準有効）と GGML モデルの直接ダウンロードに対応。利用できない環境では faster-whisper に自動切替"
+    ],
+    "ko": [
+      "**다크 모드 및 시스템 테마 연동**: 「설정 › 일반」에서 라이트·다크·시스템 설정 따르기를 전환할 수 있으며 데스크톱 창과 브라우저 확장 팝업에 모두 적용됩니다",
+      "**라이브러리 및 다운로드 파이프라인 가속**: SQLite 인덱스·전문 검색, 링크 분석 캐시, HLS 영상/음성 병렬 다운로드, 화면 지연 로딩을 최적화했습니다",
+      "**상주 파서 및 주요 사이트 고속 분석**: 상주 yt-dlp 워커와 Bilibili·X·YouTube 네이티브 고속 분석을 추가해 링크 확인 대기 시간을 크게 줄였습니다",
+      "**로컬 음성 인식 GPU 가속**: whisper.cpp(macOS 기본 Metal GPU 및 Flash Attention)와 GGML 모델 직접 다운로드를 지원하며, 미지원 환경에서는 faster-whisper로 자동 전환됩니다"
+    ],
+    "de": [
+      "**Dunkelmodus & Systemdesign**: In „Einstellungen › Allgemein“ zwischen Hell, Dunkel oder System wechseln – abgestimmt auf Desktop-Fenster und Browser-Erweiterung",
+      "**Schnellere Mediathek & Downloads**: Optimierte SQLite-Indizes und Volltextsuche, Analyse-Cache, paralleler HLS-Abruf für Video/Audio und Lazy-Loading der Ansichten",
+      "**Dauerhafter Parser & native Direktanalyse**: Ein dauerhafter yt-dlp-Worker sowie native Rust-Extraktoren für Bilibili, X und YouTube verkürzen die Link-Analyse deutlich",
+      "**GPU-beschleunigte lokale Transkription**: Unterstützung für whisper.cpp (auf macOS standardmäßig mit Metal-GPU und Flash Attention) inklusive direktem GGML-Modell-Download und automatischem Fallback auf faster-whisper"
+    ],
+    "es": [
+      "**Modo oscuro y tema del sistema**: cambia entre Claro, Oscuro o Seguir al sistema en Ajustes › General, sincronizado en la app de escritorio y el panel de la extensión",
+      "**Biblioteca y descargas más rápidas**: índices y búsqueda de texto completo en SQLite optimizados, caché de análisis, descarga HLS paralela de vídeo/audio y carga diferida de vistas",
+      "**Analizador persistente y vía rápida nativa**: nuevo proceso persistente de yt-dlp y extractores nativos en Rust para Bilibili, X y YouTube que reducen la espera al pegar enlaces",
+      "**Transcripción local acelerada por GPU**: compatibilidad con whisper.cpp (Metal GPU y Flash Attention por defecto en macOS) con descarga directa de modelos GGML y respaldo automático en faster-whisper"
+    ],
+    "fr": [
+      "**Mode sombre et thème système** : choisissez Clair, Sombre ou Suivre le système dans Réglages › Général, appliqué aux fenêtres bureau et à la fenêtre de l’extension",
+      "**Bibliothèque et téléchargements accélérés** : indexation et recherche plein texte SQLite optimisées, mise en cache des analyses, téléchargement HLS parallèle vidéo/audio et chargement paresseux des vues",
+      "**Analyseur persistant et accès natif rapide** : ajout d’un worker yt-dlp persistant et d’extracteurs Rust natifs pour Bilibili, X et YouTube afin de réduire l’attente à l’ajout d’un lien",
+      "**Transcription locale accélérée par GPU** : prise en charge de whisper.cpp (Metal GPU et Flash Attention actifs par défaut sur macOS) avec téléchargement direct des modèles GGML et repli automatique sur faster-whisper"
+    ]
+  }
+}

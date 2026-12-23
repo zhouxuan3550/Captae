@@ -2,14 +2,14 @@
 // 网址带 &upd=<状态> 看各种样子：idle（默认，已是最新）/ available（有新版、自动更新关着）/ downloading / ready / failed（上次没装成）/
 // dmg（在磁盘映像里打开的）/ deb（Linux 的 deb 版，要输密码）/ updated（刚更新完的第一次打开，&from=0.4.0 改从哪个版本更新上来，默认跨两个版本）。
 // 新版本的说明用 release-notes/ 里那一版的（和发版时写进 latest.json 的一样）；&notes=old 看老格式（0.4.0 及以前发的「Captae x: 网址」）
-import nextNotes from "../../release-notes/0.5.0.json";
+import nextNotes from "../../release-notes/0.6.0.json";
 import type { AppUpdateStatus } from "@/lib/types";
 import type { MockHandler } from "./mock";
 
 const q = new URLSearchParams(location.search);
 const MODE = q.get("upd") ?? "idle";
-const NEXT = "0.5.0";
-const NOW = "0.4.0";
+const NEXT = "0.6.0";
+const NOW = "0.5.0";
 const FROM = q.get("from") ?? "0.3.0";
 const NOTES = q.get("notes") === "old" ? `Captae ${NEXT}: https://github.com/sol1560/Captae/releases/tag/v${NEXT}` : JSON.stringify(nextNotes.notes);
 const MIN = 60_000;
