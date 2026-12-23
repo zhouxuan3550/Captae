@@ -345,6 +345,10 @@ impl Core {
     fn handle(&self, id: JobId) -> JobHandle {
         JobHandle { id, core: self.clone() }
     }
+    #[doc(hidden)]
+    pub fn job_handle_for_bench(&self, id: JobId) -> JobHandle {
+        self.handle(id)
+    }
 
     // ------------------------------------------------------------------ 添加
 

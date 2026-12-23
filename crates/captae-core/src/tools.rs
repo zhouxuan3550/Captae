@@ -1,4 +1,4 @@
-//! 外部命令行工具：yt-dlp、ffmpeg、ffprobe、aria2c、python(faster-whisper)、deno（JS 运行时）。
+//! 外部命令行工具：yt-dlp、ffmpeg、ffprobe、aria2c、whisper-cli(whisper.cpp)、python(faster-whisper)、deno（JS 运行时）。
 //!
 //! 全部通过子进程调用，不链接它们的源码。这是许可证策略的前提：
 //! ffmpeg(GPL 构建)、aria2(GPLv2+) 作为独立程序随包分发，属于「聚合」而非衍生作品，
@@ -41,6 +41,8 @@ pub enum Tool {
     Ffprobe,
     Aria2,
     Python,
+    /// whisper.cpp 命令行（macOS 上默认启用 Metal GPU + Flash Attention 加速，免 Python 环境）
+    WhisperCli,
     /// JS 运行时：yt-dlp 解 YouTube 的 JS 验证要用。默认是安装包自带的 deno，
     /// 也可能是设置里指定的、或系统里装的 node / bun
     Deno,
@@ -54,9 +56,15 @@ impl Tool {
             Tool::Ffprobe => "ffprobe",
             Tool::Aria2 => "aria2c",
             Tool::Python => "python3",
+            Tool::WhisperCli => "whisper-cli",
             Tool::Deno => "deno",
         }
     }
+}
+
+/// 调试或排错开关：设 `CAPTAE_FORCE_FASTER_WHISPER=1` 时跳过 whisper.cpp，退回 Python faster-whisper
+pub fn whisper_cpp_disabled() -> bool {
+    std::env::var_os("CAPTAE_FORCE_FASTER_WHISPER").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// yt-dlp 能用的 JS 运行时。
@@ -171,6 +179,7 @@ impl AndroidRunner {
             Tool::Ffprobe => "libffprobe.so",
             Tool::Aria2 => "libaria2c.so",
             Tool::Python => "libpython3.so",
+            Tool::WhisperCli => "libwhisper-cli.so",
             Tool::Deno => "libqjs.so",
         }
     }
@@ -285,6 +294,11 @@ impl Toolbox {
                 overrides.push((k.to_string(), PathBuf::from(v.trim())));
             }
         }
+        if let Ok(v) = std::env::var("CAPTAE_WHISPER_CLI") {
+            if !v.trim().is_empty() {
+                overrides.push(("whisper-cli".to_string(), PathBuf::from(v.trim())));
+            }
+        }
         // ffprobe 跟着 ffmpeg 走：同一个目录，文件名里的 ffmpeg 换成 ffprobe（ffmpeg.exe → ffprobe.exe、ffmpeg-9 → ffprobe-9），
         // 文件名里没有 ffmpeg 的就叫 ffprobe
         if !s.ffmpeg_path.trim().is_empty() {
@@ -339,6 +353,41 @@ impl Toolbox {
         } else {
             "system"
         }
+    }
+
+    /// whisper-cli 从哪来：custom / bundled / system
+    pub fn whisper_cli_source(&self) -> Option<&'static str> {
+        if self.override_of("whisper-cli").is_some() {
+            Some("custom")
+        } else if self.sidecar_dir.as_ref().is_some_and(|d| d.join(exe_name("whisper-cli")).is_file()) {
+            Some("bundled")
+        } else if which("whisper-cli").is_some() {
+            Some("system")
+        } else {
+            None
+        }
+    }
+
+    /// 查 whisper-cli 的版本号（先试 `--version`，老版本没有该参数时退回 `--help` 确认可执行）
+    pub async fn whisper_cli_version(&self) -> Option<String> {
+        if whisper_cpp_disabled() {
+            return None;
+        }
+        let mut c = self.command(Tool::WhisperCli).ok()?;
+        if let Ok(o) = output(c.arg("--version")).await {
+            if o.status.success() {
+                let raw = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                if let Some(line) = raw.lines().map(str::trim).find(|l| !l.is_empty()) {
+                    let clean = line.replace("version:", "").split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !clean.is_empty() {
+                        return Some(if clean.to_ascii_lowercase().contains("whisper") { clean } else { format!("whisper.cpp {clean}") });
+                    }
+                }
+                return Some("whisper.cpp".into());
+            }
+        }
+        let mut c = self.command(Tool::WhisperCli).ok()?;
+        output(c.arg("--help")).await.ok().filter(|o| o.status.success()).map(|_| "whisper.cpp".into())
     }
 
     /// 不算自动更新的那一份：设置里指定的 → 安装包自带的 → PATH。自动更新拿它比版本、出问题时退回到它。
@@ -433,26 +482,31 @@ impl Toolbox {
         c
     }
 
+    /// yt-dlp 基础参数（--ignore-config、--js-runtimes、代理、--encoding），供命令行和常驻 Worker 共用。
+    pub fn ytdlp_base_args(&self) -> Vec<String> {
+        let mut out = vec!["--ignore-config".to_string()];
+        if let Some(js) = self.js_runtime() {
+            out.push("--no-js-runtimes".into());
+            out.push("--js-runtimes".into());
+            out.push(js.arg());
+        }
+        let eff = self.proxy();
+        out.extend(crate::net::ytdlp_args(&eff));
+        out.push("--encoding".into());
+        out.push("utf-8".into());
+        out
+    }
+
     fn prepare(&self, mut c: Command, t: Tool) -> Command {
         c.kill_on_drop(true).stdin(std::process::Stdio::null());
         match t {
             Tool::YtDlp => {
                 // 用户自己的 yt-dlp 配置（~/.config/yt-dlp/config 里的 -o、-f、--write-subs、--embed-thumbnail …）
                 // 会叠加到 Captae 的参数上，改掉文件名、格式和下载位置，所以一律不读
-                c.arg("--ignore-config");
+                c.args(self.ytdlp_base_args());
                 python_utf8(&mut c);
-                // 从访达打开时 PATH 里没有 deno，yt-dlp 自己找不到 JS 运行时，YouTube 会报 This video is not available
-                // （DIAGNOSIS 第 1 节）。这里明确告诉它用哪个，先清掉默认值，免得 PATH 里的旧 deno 抢先
-                if let Some(js) = self.js_runtime() {
-                    c.arg("--no-js-runtimes").arg("--js-runtimes").arg(js.arg());
-                }
                 let eff = self.proxy();
-                c.args(crate::net::ytdlp_args(&eff));
                 crate::net::apply_env(&mut c, &eff);
-                // 往管道里打印（`--print after_move:…%(filepath)s`、进度）一律用 UTF-8。yt-dlp 打印时按 stdout 的编码 `encode(…, 'ignore')`，
-                // Windows 上是 ANSI 代码页：全角的「？」「：」「｜」被直接丢掉，Captae 拿到的路径和磁盘上的文件名对不上，报「不是视频或音频」
-                // （2026-11-25 Devin 实测）。PyInstaller 打包的 yt-dlp 不认 PYTHONUTF8 这类环境变量，只能用它自己的 --encoding
-                c.args(["--encoding", "utf-8"]);
             }
             Tool::Aria2 => {
                 let eff = self.proxy();
@@ -478,17 +532,22 @@ impl Toolbox {
         c
     }
 
-    /// 各工具版本，用于「设置 › 关于」和排错。
+    /// 各工具版本，用于「设置 › 关于」和排错（4 路并行检查，减少等待时间）。
     pub async fn versions(&self) -> Vec<(String, Option<String>)> {
-        let mut out = vec![];
-        for (t, arg) in [(Tool::YtDlp, "--version"), (Tool::Ffmpeg, "-version"), (Tool::Aria2, "--version"), (Tool::Deno, "--version")] {
+        let check = |t: Tool, arg: &'static str| async move {
             let v = match self.command(t) {
                 Ok(mut c) => output(c.arg(arg)).await.ok().map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_string()),
                 Err(_) => None,
             };
-            out.push((t.exe().to_string(), v));
-        }
-        out
+            (t.exe().to_string(), v)
+        };
+        let (a, b, c, d) = tokio::join!(
+            check(Tool::YtDlp, "--version"),
+            check(Tool::Ffmpeg, "-version"),
+            check(Tool::Aria2, "--version"),
+            check(Tool::Deno, "--version"),
+        );
+        vec![a, b, c, d]
     }
 }
 
@@ -509,8 +568,7 @@ pub struct DepStatus {
 
 impl Toolbox {
     pub async fn status(&self) -> Vec<DepStatus> {
-        let mut out = vec![];
-        for (key, t, arg) in [("ytdlp", Tool::YtDlp, "--version"), ("ffmpeg", Tool::Ffmpeg, "-version"), ("aria2", Tool::Aria2, "--version"), ("deno", Tool::Deno, "--version")] {
+        let check = |key: &'static str, t: Tool, arg: &'static str| async move {
             let path = self.path(t).ok();
             let version = match self.command(t) {
                 Ok(mut c) => output(c.arg(arg)).await.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").trim().to_string()),
@@ -521,20 +579,33 @@ impl Toolbox {
                 Tool::Deno => self.js_runtime().map(|r| r.source),
                 _ => None,
             };
-            out.push(DepStatus { key, ok: version.is_some(), version, path, source });
-        }
-        // 语音转文字：python 能 import faster_whisper 才算可用
-        let path = self.path(Tool::Python).ok();
-        let version = match self.command(Tool::Python) {
-            Ok(mut c) => output(c.args(["-c", "import faster_whisper,sys;sys.stdout.write(faster_whisper.__version__)"]))
-                .await
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()),
-            Err(_) => None,
+            DepStatus { key, ok: version.is_some(), version, path, source }
         };
-        out.push(DepStatus { key: "whisper", ok: version.is_some(), version, path, source: None });
-        out
+        let check_whisper = async {
+            // 优先使用原生 whisper.cpp（Apple Silicon 默认走 Metal GPU 加速，无需 Python 环境）
+            if let Some(version) = self.whisper_cli_version().await {
+                let path = self.path(Tool::WhisperCli).ok();
+                return DepStatus { key: "whisper", ok: true, version: Some(version), path, source: self.whisper_cli_source() };
+            }
+            let path = self.path(Tool::Python).ok();
+            let version = match self.command(Tool::Python) {
+                Ok(mut c) => output(c.args(["-c", "import faster_whisper,sys;sys.stdout.write(faster_whisper.__version__)"]))
+                    .await
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()),
+                Err(_) => None,
+            };
+            DepStatus { key: "whisper", ok: version.is_some(), version, path, source: None }
+        };
+        let (ytdlp, ffmpeg, aria2, deno, whisper) = tokio::join!(
+            check("ytdlp", Tool::YtDlp, "--version"),
+            check("ffmpeg", Tool::Ffmpeg, "-version"),
+            check("aria2", Tool::Aria2, "--version"),
+            check("deno", Tool::Deno, "--version"),
+            check_whisper,
+        );
+        vec![ytdlp, ffmpeg, aria2, deno, whisper]
     }
 }
 

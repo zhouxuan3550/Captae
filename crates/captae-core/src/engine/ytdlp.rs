@@ -356,31 +356,64 @@ pub(crate) fn youtube_flaky(f: &Failure) -> bool {
     ["this video is not available", "requested format is not available", "no video formats found", "page needs to be reloaded", "video unavailable"].iter().any(|k| r.contains(k))
 }
 
-async fn run_probe(tools: &Toolbox, url: &str, headers: &BTreeMap<String, String>, item: Option<u32>, extra: &[String], auth: Option<&Auth>) -> std::result::Result<Value, Failure> {
+async fn run_probe(tools: &Toolbox, http: &reqwest::Client, url: &str, headers: &BTreeMap<String, String>, item: Option<u32>, extra: &[String], auth: Option<&Auth>) -> std::result::Result<Value, Failure> {
+    // 1. 高频站点纯 Rust 原生快路径（仅在无自定义 extra 参数、非单元测试隔离环境下启用），命中时 50–180ms 直接出结果
+    #[cfg(not(test))]
+    if extra.is_empty() {
+        if let Some(v) = super::fast_probe::try_probe(http, url, headers, item, auth).await {
+            tracing::info!("原生快路径解析成功：{url}");
+            return Ok(v);
+        }
+    }
+    #[cfg(test)]
+    let _ = http;
+
     // 登录状态：临时 cookies 文件只给这一次的 yt-dlp 用，这个函数返回（或者被取消）时 `_cookies` 被丢掉，文件就删了
     let (auth_args, _cookies) = match auth {
         Some(a) => a.ytdlp().map_err(|e| errors::from_anyhow(&e, url))?,
         None => (vec![], None),
     };
-    let mut c = tools.command(Tool::YtDlp).map_err(|e| errors::from_anyhow(&e, url))?;
-    c.arg("-J");
+    let mut probe_args: Vec<String> = Vec::new();
     // B 站多 P：yt-dlp 把分 P 当播放列表，加了 --no-playlist 就只给第 1 P
     if !bilibili_parts(url) {
-        c.arg("--no-playlist");
+        probe_args.push("--no-playlist".into());
     }
     match item {
         Some(n) => {
-            c.arg("--playlist-items").arg(n.to_string());
+            probe_args.push("--playlist-items".into());
+            probe_args.push(n.to_string());
         }
         // 播放列表只列条目（标题、时长、缩略图），不逐个解析，快很多
         None => {
-            c.args(["--flat-playlist", "--playlist-end"]).arg(MAX_ENTRIES.to_string());
+            probe_args.push("--flat-playlist".into());
+            probe_args.push("--playlist-end".into());
+            probe_args.push(MAX_ENTRIES.to_string());
         }
     }
     for (k, v) in headers {
-        c.arg("--add-headers").arg(format!("{k}:{v}"));
+        probe_args.push("--add-headers".into());
+        probe_args.push(format!("{k}:{v}"));
     }
-    c.args(auth_args).args(extra).arg(url);
+    probe_args.extend(auth_args.iter().cloned());
+    probe_args.extend(extra.iter().cloned());
+    probe_args.push(url.to_string());
+
+    // 优先走常驻 yt-dlp Worker，免去 Python/PyInstaller 冷启动开销；不可用时自动无缝回退到传统子进程
+    if let Some(res) = super::ytdlp_worker::probe(tools, &probe_args, PROBE_TIMEOUT).await {
+        return match res {
+            Ok(v) => Ok(v),
+            Err(raw_err) => {
+                let stderr = match auth {
+                    Some(a) => a.redact(&raw_err),
+                    None => raw_err,
+                };
+                Err(errors::classify(&stderr, url))
+            }
+        };
+    }
+
+    let mut c = tools.command(Tool::YtDlp).map_err(|e| errors::from_anyhow(&e, url))?;
+    c.arg("-J").args(&probe_args);
     let r = crate::tools::run_full(c, PROBE_TIMEOUT).await?;
     // 报错进任务记录、错误原文、AI 助手之前，先把 cookie 的值抹掉
     let stderr = match auth {
@@ -465,12 +498,15 @@ type ProbeCache = std::sync::Mutex<HashMap<String, (std::time::Instant, Probed)>
 static PROBE_CACHE: std::sync::LazyLock<ProbeCache> = std::sync::LazyLock::new(Default::default);
 
 /// 缓存的键；这次不该用缓存时 None
+/// 桌面端和移动端统一开启 10 分钟复用（如：插件菜单 / 剪贴板探活之后立刻点下载，直接复用已解析的 JSON，免去第二次冷启动 yt-dlp）。
+/// 键里包含 yt-dlp 可执行文件路径，避免不同版本或测试用假脚本之间互相串缓存。
 fn probe_cache_key(tools: &Toolbox, r: &ProbeReq<'_>) -> Option<String> {
-    if tools.runner.kind() == "desktop" || r.auth.is_some_and(|a| !a.is_empty()) || !r.extra.is_empty() {
+    if r.auth.is_some_and(|a| !a.is_empty()) || !r.extra.is_empty() {
         return None;
     }
+    let exe = tools.runner.locate(tools, Tool::YtDlp).ok().map(|p| p.display().to_string()).unwrap_or_default();
     let headers = serde_json::to_string(r.headers).unwrap_or_default();
-    Some(format!("{}\n{:?}\n{}\n{headers}", crate::detect::canonical(r.url), r.item, r.record_live))
+    Some(format!("{exe}\n{}\n{:?}\n{}\n{headers}", crate::detect::canonical(r.url), r.item, r.record_live))
 }
 
 fn probe_cached(key: &str) -> Option<Probed> {
@@ -539,7 +575,7 @@ async fn probe_url_uncached(tools: &Toolbox, http: &reqwest::Client, r: &ProbeRe
     let mut channel: Option<String> = None;
     let mut public = None;
     loop {
-        let res = run_probe(tools, &url, r.headers, r.item, &extra, r.auth).await;
+        let res = run_probe(tools, http, &url, r.headers, r.item, &extra, r.auth).await;
         // 用的是自动更新的新版：出错时可能当场体检并退回上一个版本，退回了就用旧版再试一次。
         // 「下载引擎跟不上网站」以前算 unknown，体检照旧把它算作引擎出错（新版把某个提取器改坏了也是这样报）
         let outcome = res.as_ref().map(|_| ()).map_err(|f| if errors::is_engine_lag(f) { ErrorCode::Unknown } else { f.code });

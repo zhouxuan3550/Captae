@@ -7,10 +7,12 @@
 
 pub mod aria2;
 pub mod direct;
+pub mod fast_probe;
 pub mod gallery;
 pub mod hls;
 pub mod remux;
 pub mod ytdlp;
+pub mod ytdlp_worker;
 
 use crate::config::{Paths, Settings};
 use crate::queue::JobHandle;

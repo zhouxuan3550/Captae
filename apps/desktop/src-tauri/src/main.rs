@@ -653,14 +653,15 @@ fn main() {
             }
             // 剪贴板提示：复制了视频链接、1 分钟内把 Captae 拿到前面才问（clip_ask.rs）
             clip_ask::start(app.handle().clone(), &paths.data);
-            // 预热外部工具：macOS 第一次运行一个陌生程序要做安全检查（yt-dlp 要 10 秒左右），
-            // 启动时在后台先各跑一次，用户第一次下载就不用等
+            // 预热外部工具 + yt-dlp 常驻 Worker：macOS 第一次运行一个陌生程序要做安全检查，
+            // 启动时在后台并行预热，用户第一次解析链接和下载都不用等冷启动
             {
                 let c = core.clone();
                 tauri::async_runtime::spawn(async move {
                     let t = std::time::Instant::now();
-                    let _ = c.toolbox().status().await;
-                    tracing::info!("外部工具预热用了 {:.1}s", t.elapsed().as_secs_f64());
+                    let tb = c.toolbox();
+                    let _ = tokio::join!(tb.status(), captae_core::engine::ytdlp_worker::warmup(&tb));
+                    tracing::info!("外部工具与 yt-dlp Worker 预热用了 {:.1}s", t.elapsed().as_secs_f64());
                 });
             }
             // 素材库整理过、开着自动归类：补上还没归类的（上次没分成的、Captae 关着时命令行下的）。等启动忙完再做
@@ -801,6 +802,7 @@ fn main() {
                 remote_cmds::shutdown(w.app_handle());
                 // 退出时还在下载、转换：把 yt-dlp、ffmpeg、aria2c 连同它们的子进程结束，不留在后台继续跑
                 captae_core::tools::kill_all();
+                captae_core::engine::ytdlp_worker::shutdown_all();
             }
         })
         .invoke_handler(invoke_handler())
@@ -829,6 +831,7 @@ fn cleanup_on_exit(app: &tauri::AppHandle) {
     }
     remote_cmds::shutdown(app);
     captae_core::tools::kill_all();
+    captae_core::engine::ytdlp_worker::shutdown_all();
 }
 
 /// 已经开始退出了（收到过一个结束信号）

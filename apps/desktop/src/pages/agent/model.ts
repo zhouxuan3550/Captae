@@ -184,7 +184,11 @@ export const toolLabel = (label: string) => tAny(label);
 /* ---------------- 调用记录 ---------------- */
 
 /** 文字稿的来源（share.rs 的 transcript_source）：嵌在「文字稿来自…」里，和别处单独用的「网站字幕」分开 */
-const SRC: Record<string, Key> = { platform: N_("网站字幕§文字稿的来源"), "faster-whisper": N_("本地识别§文字稿的来源") };
+const SRC: Record<string, Key> = {
+  platform: N_("网站字幕§文字稿的来源"),
+  "whisper.cpp": N_("本地识别§文字稿的来源"),
+  "faster-whisper": N_("本地识别§文字稿的来源"),
+};
 
 /** 参数里给人看的部分：素材 #12 · 1080p · 影片 › Captae › …；布尔值、对象和空值不显示 */
 export function argText(args: unknown, info: AgentInfo | null): string {

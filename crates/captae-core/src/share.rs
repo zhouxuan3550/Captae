@@ -178,7 +178,7 @@ pub async fn share(core: &Core, o: ShareOpts, on: impl Fn(f64, &str)) -> Result<
     let (cues, source, lang) = match subtitle::platform(core, &src_url, o.language.as_deref(), &work).await {
         Ok((c, l)) => (c, Some("platform".to_string()), l),
         Err(_) => match subtitle::whisper(core, &a.path, o.language.as_deref(), &core.settings().whisper_model, |p| on(0.45 + p * 0.3, &tr!("正在把语音转成文字"))).await {
-            Ok((c, l)) => (c, Some("faster-whisper".to_string()), l),
+            Ok((c, l)) => (c, Some(if core.use_whisper_cpp() { "whisper.cpp" } else { "faster-whisper" }.to_string()), l),
             Err(e) => {
                 tracing::warn!("share: no transcript: {e}");
                 (vec![], None, String::new())

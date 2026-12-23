@@ -1,15 +1,38 @@
-//! 一键安装语音识别：在数据目录里建一个独立的 Python 虚拟环境装 faster-whisper，
-//! 再把识别模型下载到 `<数据目录>/models`。不动系统 Python，卸载 Captae 时一起删掉。
-//!
-//! 进度按真实下载的字节算：组件（pip，约 60 MB）和模型（small 约 480 MB）合成一条进度，
-//! 剩余时间用最近的下载速度估算。模型的字节数由识别脚本的 `--download` 模式汇报——
-//! 新版 huggingface_hub 走 xet 后端时文件最后才出现在 models 目录里，看目录大小是看不出进度的。
+//! 一键安装语音识别：
+//! - 优先走原生 `whisper-cli`（whisper.cpp，macOS 默认启用 Metal GPU + Flash Attention 加速），
+//!   直接通过 Rust HTTP 流式下载 GGML 模型到 `<数据目录>/models/whisper-cpp`，无需 Python / venv / pip。
+//! - 机器上没有 `whisper-cli`（或手动指定了外部 Python）时，自动回退到独立 Python 虚拟环境里的 faster-whisper，
+//!   不动系统 Python，卸载 Captae 时一起删掉。
 
 use crate::queue::Core;
+use crate::tools::Tool;
 use crate::tr;
 use anyhow::{anyhow, bail, Context, Result};
-use std::path::PathBuf;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+/// whisper.cpp 官方 GGML 模型仓库前缀（可通过 `CAPTAE_WHISPER_MODEL_BASE` 替换镜像或测试服务）
+const GGML_MODEL_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+
+/// 校验模型名，避免路径穿越
+fn valid_model_name(model: &str) -> Result<&str> {
+    let m = model.trim();
+    if m.is_empty() || m.contains('/') || m.contains('\\') || m.contains("..") || !m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+        bail!(tr!("下载识别模型失败：{error}", error = format!("invalid model name: {model}")));
+    }
+    Ok(m)
+}
+
+/// GGML 模型的下载地址（支持 `CAPTAE_WHISPER_MODEL_BASE` 覆盖，便于镜像与单测）
+pub fn ggml_model_url(model: &str) -> Result<String> {
+    let m = valid_model_name(model)?;
+    let base = std::env::var("CAPTAE_WHISPER_MODEL_BASE")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| GGML_MODEL_BASE.to_string());
+    Ok(format!("{base}/ggml-{m}.bin"))
+}
 
 /// faster-whisper 连同依赖的下载量（实测约 56 MB），pip 事先不告诉总量，用它当分母。
 const PIP_EST: f64 = 60e6;
@@ -206,6 +229,36 @@ impl Core {
         self.paths.data.join("venv")
     }
 
+    /// whisper.cpp GGML 模型目录：`<数据目录>/models/whisper-cpp`
+    pub fn ggml_models_dir(&self) -> PathBuf {
+        self.paths.data.join("models").join("whisper-cpp")
+    }
+
+    /// 指定模型对应的 GGML 文件路径（`ggml-{model}.bin`）
+    pub fn ggml_model_path(&self, model: &str) -> PathBuf {
+        let name = valid_model_name(model).unwrap_or("small");
+        self.ggml_models_dir().join(format!("ggml-{name}.bin"))
+    }
+
+    /// 当前是否走 whisper.cpp 加速路径：
+    /// - 未设置 `CAPTAE_FORCE_FASTER_WHISPER=1`
+    /// - 能找到 `whisper-cli`（sidecar / Homebrew / PATH）
+    /// - 设置里没有显式指向外部 Python（Captae 自己建的 `<data>/venv` 仍自动升级到 whisper.cpp）
+    pub fn use_whisper_cpp(&self) -> bool {
+        if crate::tools::whisper_cpp_disabled() {
+            return false;
+        }
+        if self.toolbox().path(Tool::WhisperCli).is_err() {
+            return false;
+        }
+        let py = self.settings().python_path;
+        let py = py.trim();
+        if !py.is_empty() && !Path::new(py).starts_with(self.whisper_venv()) {
+            return false;
+        }
+        true
+    }
+
     fn venv_python(&self) -> PathBuf {
         let v = self.whisper_venv();
         if cfg!(windows) {
@@ -215,9 +268,16 @@ impl Core {
         }
     }
 
-    /// 装好后返回虚拟环境里的 python 路径（同时写进设置，之后识别都用它）。
+    /// 装好后返回引擎可执行文件路径（whisper.cpp 返回 `whisper-cli`，faster-whisper 返回虚拟环境 python）。
     /// `on(进度 0–1, 现在在做什么, 估计还要几秒)`
     pub async fn install_whisper(&self, model: &str, on: impl Fn(f64, String, Option<u64>)) -> Result<PathBuf> {
+        // 原生 whisper-cli 可用且并非在修复旧的 venv 时，直接下载 GGML 模型，免去 Python 虚拟环境与 pip 安装
+        if self.use_whisper_cpp() && !self.whisper_venv().exists() {
+            let cli = self.toolbox().path(Tool::WhisperCli)?;
+            self.fetch_whisper_model(model, &on).await?;
+            on(1.0, tr!("语音转文字可以用了"), Some(0));
+            return Ok(cli);
+        }
         let py = self.venv_python();
         let mut total = PIP_EST + model_est(model);
         let mut eta = Eta::new();
@@ -367,8 +427,27 @@ impl Core {
         Ok(py)
     }
 
-    /// 已经下载好的模型：small、medium …（看 models 目录里 huggingface 缓存的 model.bin）
+    /// 已经下载好的模型：small、medium …
+    /// 走 whisper.cpp 时扫描 `models/whisper-cpp/ggml-*.bin`；回退 faster-whisper 时扫描 huggingface 缓存的 `model.bin`。
     pub fn whisper_models(&self) -> Vec<String> {
+        if self.use_whisper_cpp() {
+            let dir = self.ggml_models_dir();
+            let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
+            let mut out: Vec<String> = rd
+                .flatten()
+                .filter_map(|e| {
+                    let meta = e.metadata().ok()?;
+                    if !meta.is_file() || meta.len() == 0 {
+                        return None;
+                    }
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let m = name.strip_prefix("ggml-")?.strip_suffix(".bin")?;
+                    (!m.is_empty()).then(|| m.to_string())
+                })
+                .collect();
+            out.sort();
+            return out;
+        }
         let dir = self.paths.data.join("models");
         let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
         let mut out: Vec<String> = rd
@@ -401,9 +480,65 @@ impl Core {
         Ok(())
     }
 
-    /// 让 faster-whisper 把模型拉到 models 目录（第一次识别就不用再等下载）。
-    /// `on(已下载字节, 总字节)`，总字节在脚本报出来之前用估计值。
+    /// 纯 Rust 流式下载 whisper.cpp GGML 模型，写入 `.part` 后原子重命名，取消时自动清理半成品。
+    pub async fn download_ggml_model(&self, model: &str, mut on: impl FnMut(f64, f64)) -> Result<PathBuf> {
+        let model = valid_model_name(model)?;
+        let dir = self.ggml_models_dir();
+        tokio::fs::create_dir_all(&dir).await?;
+        let dest = dir.join(format!("ggml-{model}.bin"));
+        if tokio::fs::metadata(&dest).await.is_ok_and(|m| m.is_file() && m.len() > 0) {
+            let sz = tokio::fs::metadata(&dest).await.map(|m| m.len() as f64).unwrap_or_else(|_| model_est(model));
+            on(sz, sz.max(1.0));
+            return Ok(dest);
+        }
+        let url = ggml_model_url(model)?;
+        let est = model_est(model);
+        on(0.0, est);
+        let resp = self.http().get(&url).send().await.map_err(|e| {
+            tracing::warn!("下载 GGML 模型连接失败（{url}）：{e}");
+            anyhow!(tr!("下载识别模型时连不上网络（huggingface.co），可以稍后再试，或者第一次识别时会自动再下"))
+        })?;
+        if !resp.status().is_success() {
+            bail!(tr!("下载识别模型失败：{error}", error = format!("HTTP {}", resp.status())));
+        }
+        let total_hdr = resp.content_length().map(|n| n as f64).filter(|t| *t > 0.0);
+        let part = dir.join(format!("ggml-{model}.bin.part"));
+        let _guard = crate::tasks::Scratch::new(&part);
+        let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, tokio::fs::File::create(&part).await?);
+        let mut resp = resp;
+        let mut done = 0.0_f64;
+        let mut last_report = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            tracing::warn!("下载 GGML 模型中断（{url}）：{e}");
+            anyhow!(tr!("下载识别模型时连不上网络（huggingface.co），可以稍后再试，或者第一次识别时会自动再下"))
+        })? {
+            file.write_all(&chunk).await?;
+            done += chunk.len() as f64;
+            let total = total_hdr.unwrap_or(est).max(done);
+            if last_report.elapsed() >= std::time::Duration::from_millis(80) {
+                on(done, total);
+                last_report = std::time::Instant::now();
+            }
+        }
+        file.flush().await?;
+        drop(file);
+        if done == 0.0 {
+            bail!(tr!("下载识别模型失败：{error}", error = "empty model file"));
+        }
+        tokio::fs::rename(&part, &dest).await?;
+        let final_total = total_hdr.unwrap_or(done).max(done);
+        on(final_total, final_total);
+        tracing::info!("GGML 识别模型下载完成：{} ({})", dest.display(), mb(done));
+        Ok(dest)
+    }
+
+    /// 下载识别模型（whisper.cpp 走纯 Rust HTTP 下载 GGML，faster-whisper 走 Python 脚本）。
+    /// `on(已下载字节, 总字节)`，总字节在拿到之前用估计值。
     pub async fn download_whisper_model(&self, model: &str, mut on: impl FnMut(f64, f64)) -> Result<()> {
+        if self.use_whisper_cpp() {
+            self.download_ggml_model(model, on).await?;
+            return Ok(());
+        }
         let script = self.paths.data.join("captae_whisper.py");
         if tokio::fs::read_to_string(&script).await.ok().as_deref() != Some(crate::subtitle::WHISPER_SCRIPT) {
             tokio::fs::write(&script, crate::subtitle::WHISPER_SCRIPT).await?;
@@ -534,5 +669,51 @@ mod tests {
     fn sizes() {
         assert_eq!(mb(484e6), "484 MB");
         assert_eq!(mb(1.53e9), "1.5 GB");
+    }
+
+    #[test]
+    fn ggml_model_validation() {
+        assert!(valid_model_name("tiny").is_ok());
+        assert!(valid_model_name("large-v3-turbo").is_ok());
+        assert!(valid_model_name("../evil").is_err());
+        assert!(valid_model_name("a/b").is_err());
+        assert!(valid_model_name("").is_err());
+    }
+
+    /// 本地模拟 HTTP 流式下载 GGML 模型，验证进度、原子落盘与模型发现
+    #[tokio::test]
+    async fn ggml_download_and_discovery() {
+        use axum::{routing::get, Router};
+        let payload = vec![0x5Au8; 128 * 1024];
+        let payload_srv = payload.clone();
+        let app = Router::new().route("/ggml-tiny.bin", get(move || {
+            let body = payload_srv.clone();
+            async move { body }
+        }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::config::Paths::portable(&dir.path().join("home"));
+        paths.ensure().unwrap();
+        // 放一个假的 whisper-cli 在 sidecar_dir，保证无 Homebrew 的 CI 环境也能测试 whisper.cpp 路径
+        let sidecar = dir.path().join("bin");
+        std::fs::create_dir_all(&sidecar).unwrap();
+        std::fs::write(sidecar.join(if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" }), b"stub").unwrap();
+        let core = Core::open(crate::queue::Options { paths, sidecar_dir: Some(sidecar), restore: false }).await.unwrap();
+        core.patch_settings(&serde_json::json!({"proxyMode": "none"})).unwrap();
+        assert!(core.use_whisper_cpp());
+        assert!(core.whisper_models().is_empty());
+
+        std::env::set_var("CAPTAE_WHISPER_MODEL_BASE", format!("http://127.0.0.1:{port}"));
+        let mut last = (0.0, 0.0);
+        let res = core.download_ggml_model("tiny", |d, t| last = (d, t)).await;
+        std::env::remove_var("CAPTAE_WHISPER_MODEL_BASE");
+        let dest = res.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        assert_eq!(last.0 as usize, payload.len());
+        assert_eq!(core.whisper_models(), vec!["tiny"]);
+        assert!(core.whisper_model_ready("tiny"));
     }
 }

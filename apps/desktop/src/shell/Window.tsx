@@ -1,6 +1,6 @@
 // 窗口骨架：侧栏 + 主区面板 + 弹窗 + 提示条，以及几件全局的事（剪贴板提示、下载完成提示、⌘K）。
 import { SidebarLeftIcon } from "@hugeicons/core-free-icons";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Toaster } from "sonner";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/i18n";
@@ -12,18 +12,27 @@ import { isMac, modKey } from "@/lib/os";
 import { getPref, setPref } from "@/lib/prefs";
 import { go, useRoute } from "@/lib/route";
 import { Downloads } from "@/pages/Downloads";
-import { Library } from "@/pages/Library";
-import { Subscriptions } from "@/pages/Subscriptions";
 import { setSubsNew } from "@/pages/subs/store";
-import { Agent } from "@/pages/Agent";
-import { Extension } from "@/pages/Extension";
-import { SettingsDialog } from "@/dialogs/Settings";
-import { OnboardingHost } from "@/dialogs/Onboarding";
 import { getDialog, openDialog, subscribeDialog } from "./actions";
 import { AppUpdateHost } from "./AppUpdate";
 import { DropZone, useDrop } from "./DropZone";
 import { Sidebar, WindowDots } from "./Sidebar";
 import { TitleBar } from "./WindowControls";
+
+// 非首屏页面和弹窗按需分包加载，大幅缩小首屏 JS 体积；挂载空闲后静默预取，切换无等待感
+const loadLibrary = () => import("@/pages/Library").then((m) => ({ default: m.Library }));
+const loadSubscriptions = () => import("@/pages/Subscriptions").then((m) => ({ default: m.Subscriptions }));
+const loadAgent = () => import("@/pages/Agent").then((m) => ({ default: m.Agent }));
+const loadExtension = () => import("@/pages/Extension").then((m) => ({ default: m.Extension }));
+const loadSettings = () => import("@/dialogs/Settings").then((m) => ({ default: m.SettingsDialog }));
+const loadOnboarding = () => import("@/dialogs/Onboarding").then((m) => ({ default: m.OnboardingHost }));
+
+const Library = lazy(loadLibrary);
+const Subscriptions = lazy(loadSubscriptions);
+const Agent = lazy(loadAgent);
+const Extension = lazy(loadExtension);
+const SettingsDialog = lazy(loadSettings);
+const OnboardingHost = lazy(loadOnboarding);
 
 const narrowQuery = matchMedia("(max-width: 760px)");
 
@@ -56,6 +65,15 @@ export function Window() {
 
   // 换页面时，窄窗口里盖着的侧栏收起来
   useEffect(() => setSideOpen(false), [page]);
+
+  // 首屏渲染稳定后在空闲时段预取次级页面分包，减少首次切换等待
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadLibrary();
+      void loadSettings();
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, []);
 
   // ⌘K（Windows、Linux 是 Ctrl+K）：去素材库搜索；Esc：收起盖着的侧栏
   useEffect(() => {
@@ -144,19 +162,33 @@ export function Window() {
             </div>
           </main>
         ) : page === "library" ? (
-          <Library />
+          <Suspense fallback={<main className="cp-main solo" />}>
+            <Library />
+          </Suspense>
         ) : page === "subs" ? (
-          <Subscriptions />
+          <Suspense fallback={<main className="cp-main solo" />}>
+            <Subscriptions />
+          </Suspense>
         ) : page === "agent" ? (
-          <Agent />
+          <Suspense fallback={<main className="cp-main solo" />}>
+            <Agent />
+          </Suspense>
         ) : page === "extension" ? (
-          <Extension />
+          <Suspense fallback={<main className="cp-main solo" />}>
+            <Extension />
+          </Suspense>
         ) : (
           <Downloads />
         )}
       </div>
-      <SettingsDialog open={dialog === "settings"} onClose={() => openDialog(null)} />
-      <OnboardingHost open={dialog === "onboarding"} onClose={() => openDialog(null)} />
+      {dialog === "settings" && (
+        <Suspense fallback={null}>
+          <SettingsDialog open onClose={() => openDialog(null)} />
+        </Suspense>
+      )}
+      <Suspense fallback={null}>
+        <OnboardingHost open={dialog === "onboarding"} onClose={() => openDialog(null)} />
+      </Suspense>
       <AppUpdateHost />
       <DropZone drag={drag} />
       <ToastLayer offset={dockBelow ? 132 : 24} />

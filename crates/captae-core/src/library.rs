@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS assets_created ON assets(created_at DESC);
 CREATE INDEX IF NOT EXISTS assets_kind ON assets(kind);
 CREATE INDEX IF NOT EXISTS assets_site ON assets(site);
+CREATE INDEX IF NOT EXISTS assets_source_url_idx ON assets(source_url);
+CREATE INDEX IF NOT EXISTS assets_page_url_idx ON assets(page_url);
 CREATE TABLE IF NOT EXISTS tags (
   asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
   tag      TEXT NOT NULL,
@@ -299,6 +301,13 @@ impl Library {
         let db = Connection::open(path).with_context(|| crate::tr!("打开素材库失败：{path}", path = path.display()))?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(SCHEMA)?;
+        // WAL 模式下放宽同步并开启页缓存与内存映射，显著加速读写与全文检索
+        let _ = db.execute_batch(
+            "PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -16000;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA mmap_size = 268435456;",
+        );
         Self::migrate(&db)?;
         Ok(Library { db: Mutex::new(db) })
     }
@@ -306,6 +315,7 @@ impl Library {
     pub fn memory() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
+        let _ = db.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;");
         Self::migrate(&db)?;
         Ok(Library { db: Mutex::new(db) })
     }
@@ -346,7 +356,11 @@ impl Library {
         add("assets", "category_id", "category_id INTEGER")?;
         add("assets", "category_by", "category_by TEXT NOT NULL DEFAULT ''")?;
         add("tags", "by", "by TEXT NOT NULL DEFAULT 'user'")?;
-        db.execute_batch("CREATE INDEX IF NOT EXISTS assets_category ON assets(category_id)")?;
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS assets_category ON assets(category_id);
+             CREATE INDEX IF NOT EXISTS assets_source_url_idx ON assets(source_url);
+             CREATE INDEX IF NOT EXISTS assets_page_url_idx ON assets(page_url);",
+        )?;
         Ok(())
     }
 
@@ -367,37 +381,45 @@ impl Library {
     }
 
     pub fn add(&self, a: &NewAsset) -> Result<i64> {
-        let db = self.db.lock().unwrap();
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
         let now = crate::util::now_ms();
         let path = a.path.display().to_string();
         // 同一路径再次下载：更新元数据，保留原 id 和标签
-        let existing: Option<i64> = db.query_row("SELECT id FROM assets WHERE path = ?1", [&path], |r| r.get(0)).optional()?;
+        let existing: Option<i64> = tx.query_row("SELECT id FROM assets WHERE path = ?1", [&path], |r| r.get(0)).optional()?;
         let id = if let Some(id) = existing {
-            db.execute(
+            tx.execute(
                 "UPDATE assets SET kind=?2, title=?3, description=?4, source_url=?5, page_url=?6, site=?7, uploader=?8, format=?9,
                  width=?10, height=?11, duration=?12, size=?13, thumb=?14, created_at=?15, live=?16, clip=?17 WHERE id=?1",
                 params![id, a.kind, a.title, a.description, a.source_url, a.page_url, a.site, a.uploader, a.format, a.width, a.height, a.duration, a.size as i64, a.thumb.as_ref().map(|p| p.display().to_string()), now, a.live, a.clip],
             )?;
             id
         } else {
-            db.execute(
+            tx.execute(
                 "INSERT INTO assets(kind,title,description,source_url,page_url,site,uploader,path,format,width,height,duration,size,thumb,parent_id,created_at,live,clip)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 params![a.kind, a.title, a.description, a.source_url, a.page_url, a.site, a.uploader, path, a.format, a.width, a.height, a.duration, a.size as i64, a.thumb.as_ref().map(|p| p.display().to_string()), a.parent_id, now, a.live, a.clip],
             )?;
-            db.last_insert_rowid()
+            tx.last_insert_rowid()
         };
-        for t in &a.tags {
-            db.execute("INSERT OR IGNORE INTO tags(asset_id, tag) VALUES (?1, ?2)", params![id, t.trim()])?;
+        if !a.tags.is_empty() {
+            let mut st = tx.prepare_cached("INSERT OR IGNORE INTO tags(asset_id, tag) VALUES (?1, ?2)")?;
+            for t in &a.tags {
+                st.execute(params![id, t.trim()])?;
+            }
         }
-        Self::reindex(&db, id)?;
+        Self::reindex(&tx, id)?;
+        tx.commit()?;
         Ok(id)
     }
 
     pub fn set_transcript(&self, id: i64, text: &str) -> Result<()> {
-        let db = self.db.lock().unwrap();
-        db.execute("UPDATE assets SET transcript = ?2 WHERE id = ?1", params![id, text])?;
-        Self::reindex(&db, id)
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("UPDATE assets SET transcript = ?2 WHERE id = ?1", params![id, text])?;
+        Self::reindex(&tx, id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn add_tags(&self, id: i64, tags: &[String]) -> Result<Vec<String>> {
@@ -430,11 +452,8 @@ impl Library {
         Ok(())
     }
 
-    fn ai_tags_of(db: &Connection, id: i64) -> Result<Vec<String>> {
-        let mut st = db.prepare_cached("SELECT tag FROM tags WHERE asset_id = ?1 AND by = 'ai' ORDER BY rowid")?;
-        let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-        Ok(v)
-    }
+    /// 列表/单条读取用的列投影：用 octet_length(a.transcript) > 0 避免把几十 KB 的全文拖进内存
+    const ASSET_COLS: &'static str = "a.id, a.kind, a.title, a.description, a.source_url, a.page_url, a.site, a.uploader, a.path, a.format, a.width, a.height, a.duration, a.size, a.thumb, (octet_length(a.transcript) > 0) AS has_transcript, a.parent_id, a.created_at, a.live, a.clip, a.category_id, a.category_by";
 
     fn tags_of(db: &Connection, id: i64) -> Result<Vec<String>> {
         let mut st = db.prepare_cached("SELECT tag FROM tags WHERE asset_id = ?1 ORDER BY rowid")?;
@@ -442,7 +461,47 @@ impl Library {
         Ok(v)
     }
 
-    fn row(db: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Asset> {
+    /// 一次查询批量回填多条素材的 tags 和 ai_tags，消除 2N+1 查询
+    fn hydrate_tags(db: &Connection, assets: &mut [Asset]) -> Result<()> {
+        if assets.is_empty() {
+            return Ok(());
+        }
+        let mut idx = std::collections::HashMap::with_capacity(assets.len());
+        for (i, a) in assets.iter().enumerate() {
+            idx.insert(a.id, i);
+        }
+        // SQLite 默认变量上限 32766；按每批 500 个 id 分块
+        for chunk in assets.chunks_mut(500) {
+            let mut sql = String::from("SELECT asset_id, tag, by FROM tags WHERE asset_id IN (");
+            for (k, _) in chunk.iter().enumerate() {
+                if k > 0 {
+                    sql.push(',');
+                }
+                sql.push('?');
+            }
+            sql.push_str(") ORDER BY rowid");
+            let mut st = db.prepare(&sql)?;
+            let ids: Vec<i64> = chunk.iter().map(|a| a.id).collect();
+            let mut rows = st.query(rusqlite::params_from_iter(ids.iter()))?;
+            let base = idx[&chunk[0].id];
+            while let Some(r) = rows.next()? {
+                let aid: i64 = r.get(0)?;
+                let tag: String = r.get(1)?;
+                let by: String = r.get::<_, Option<String>>(2)?.unwrap_or_default();
+                if let Some(&pos) = idx.get(&aid) {
+                    let a = &mut chunk[pos - base];
+                    if by == "ai" {
+                        a.ai_tags.push(tag.clone());
+                    }
+                    a.tags.push(tag);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 仅映射主表字段（不查 tags、不读 transcript 正文），供批量查询配合 `hydrate_tags` 使用
+    fn row_base(r: &rusqlite::Row, now_ms: i64) -> rusqlite::Result<Asset> {
         let id: i64 = r.get("id")?;
         let path: String = r.get("path")?;
         let path = PathBuf::from(path);
@@ -451,8 +510,8 @@ impl Library {
         let dur: Option<f64> = r.get("duration")?;
         let size: i64 = r.get("size")?;
         let created: i64 = r.get("created_at")?;
-        let transcript: String = r.get("transcript")?;
-        let day = (crate::util::now_ms() - created).max(0) / 86_400_000;
+        let has_transcript: bool = r.get::<_, i64>("has_transcript").unwrap_or(0) != 0;
+        let day = (now_ms - created).max(0) / 86_400_000;
         Ok(Asset {
             id,
             kind: r.get("kind")?,
@@ -468,15 +527,15 @@ impl Library {
             duration: dur,
             bytes: size as u64,
             thumb: r.get::<_, Option<String>>("thumb")?.map(PathBuf::from),
-            tags: Self::tags_of(db, id).unwrap_or_default(),
+            tags: Vec::new(),
             created_at: created,
             parent_id: r.get("parent_id")?,
-            has_transcript: !transcript.is_empty(),
+            has_transcript,
             live: r.get::<_, Option<i64>>("live").ok().flatten().unwrap_or(0) != 0,
             clip: r.get::<_, Option<i64>>("clip").ok().flatten().unwrap_or(0) != 0,
             category_id: r.get::<_, Option<i64>>("category_id").ok().flatten(),
             category_by: r.get::<_, Option<String>>("category_by").ok().flatten().unwrap_or_default(),
-            ai_tags: Self::ai_tags_of(db, id).unwrap_or_default(),
+            ai_tags: Vec::new(),
             res: match (w, h) {
                 (Some(w), Some(h)) => format!("{w}×{h}"),
                 _ => "—".into(),
@@ -492,14 +551,24 @@ impl Library {
 
     pub fn get(&self, id: i64) -> Result<Option<Asset>> {
         let db = self.db.lock().unwrap();
-        let mut st = db.prepare_cached("SELECT * FROM assets WHERE id = ?1")?;
-        Ok(st.query_row([id], |r| Self::row(&db, r)).optional()?)
+        let now = crate::util::now_ms();
+        let mut st = db.prepare_cached(&format!("SELECT {} FROM assets a WHERE a.id = ?1", Self::ASSET_COLS))?;
+        let mut item = st.query_row([id], |r| Self::row_base(r, now)).optional()?;
+        if let Some(a) = item.as_mut() {
+            Self::hydrate_tags(&db, std::slice::from_mut(a))?;
+        }
+        Ok(item)
     }
 
     pub fn by_path(&self, p: &Path) -> Result<Option<Asset>> {
         let db = self.db.lock().unwrap();
-        let mut st = db.prepare_cached("SELECT * FROM assets WHERE path = ?1")?;
-        Ok(st.query_row([p.display().to_string()], |r| Self::row(&db, r)).optional()?)
+        let now = crate::util::now_ms();
+        let mut st = db.prepare_cached(&format!("SELECT {} FROM assets a WHERE a.path = ?1", Self::ASSET_COLS))?;
+        let mut item = st.query_row([p.display().to_string()], |r| Self::row_base(r, now)).optional()?;
+        if let Some(a) = item.as_mut() {
+            Self::hydrate_tags(&db, std::slice::from_mut(a))?;
+        }
+        Ok(item)
     }
 
     // ------------------------------------------------------------------ 逐句字幕（搜台词）
@@ -549,14 +618,17 @@ impl Library {
     /// 有文字稿、还没有逐句字幕的素材（旧素材回填用；不含网页、整站）
     pub fn without_cues(&self, limit: usize) -> Result<Vec<Asset>> {
         let db = self.db.lock().unwrap();
-        let mut st = db.prepare_cached(
-            "SELECT * FROM assets a WHERE a.transcript != '' AND a.kind IN ('video', 'audio')
+        let now = crate::util::now_ms();
+        let mut st = db.prepare_cached(&format!(
+            "SELECT {} FROM assets a WHERE octet_length(a.transcript) > 0 AND a.kind IN ('video', 'audio')
                AND NOT EXISTS (SELECT 1 FROM cues c WHERE c.asset_id = a.id)
                AND NOT EXISTS (SELECT 1 FROM asset_cache k WHERE k.asset_id = a.id AND k.key = 'cues_backfill')
              ORDER BY a.created_at DESC LIMIT ?1",
-        )?;
-        let rows = st.query_map([limit as i64], |r| Self::row(&db, r))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+            Self::ASSET_COLS
+        ))?;
+        let mut v = st.query_map([limit as i64], |r| Self::row_base(r, now))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Self::hydrate_tags(&db, &mut v)?;
+        Ok(v)
     }
 
     /// 搜台词：哪些素材的哪几句话里有这几个字。3 个字以上走全文检索（短语匹配），不到 3 个字（中文两个字的词很常见）退回 LIKE。
@@ -632,11 +704,14 @@ impl Library {
         let db = self.db.lock().unwrap();
         let mut sql = String::from(" FROM assets a WHERE 1=1");
         let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![];
+        let mut fts_cte = String::new();
         if let Some(text) = q.q.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
             // trigram 分词要求至少 3 个字符；短词退回 LIKE
             if text.chars().count() >= 3 {
-                sql.push_str(" AND a.id IN (SELECT rowid FROM assets_fts WHERE assets_fts MATCH ?)");
+                // FTS5 匹配结果只算一次（用普通参数放进查询前部）
+                fts_cte = "WITH fts_hits(id) AS MATERIALIZED (SELECT rowid FROM assets_fts WHERE assets_fts MATCH ?) ".into();
                 args.push(Box::new(format!("\"{}\"", text.replace('"', "\"\""))));
+                sql.push_str(" AND a.id IN (SELECT id FROM fts_hits)");
             } else {
                 sql.push_str(
                     " AND (a.title LIKE ? OR a.description LIKE ? OR a.site LIKE ? OR a.id IN (SELECT asset_id FROM tags WHERE tag LIKE ?)
@@ -692,16 +767,53 @@ impl Library {
             sql.push_str(" AND a.category_id IN (SELECT id FROM categories WHERE lower(name) = lower(?))");
             args.push(Box::new(name.to_string()));
         }
-        let total: u64 = {
-            let mut st = db.prepare(&format!("SELECT count(*){sql}"))?;
-            st.query_row(rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())), |r| r.get::<_, i64>(0))? as u64
+        let now = crate::util::now_ms();
+        let limit = q.limit.unwrap_or(200).min(1000);
+        let offset = q.offset.unwrap_or(0);
+        let (mut items, total) = if !fts_cte.is_empty() {
+            // FTS5 匹配开销最大：用窗口函数 count(*) OVER() 保证 assets_fts MATCH 只执行一次（而不是列表 + count 各扫一次）
+            let mut page_args: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+            page_args.push(&limit);
+            page_args.push(&offset);
+            let mut st = db.prepare(&format!("{fts_cte}SELECT {}, count(*) OVER() AS _total{sql} ORDER BY a.created_at DESC LIMIT ? OFFSET ?", Self::ASSET_COLS))?;
+            let mut total: Option<u64> = None;
+            let mut items = Vec::new();
+            let mut rows = st.query(rusqlite::params_from_iter(page_args))?;
+            while let Some(r) = rows.next()? {
+                if total.is_none() {
+                    total = Some(r.get::<_, i64>("_total")? as u64);
+                }
+                items.push(Self::row_base(r, now)?);
+            }
+            drop(rows);
+            drop(st);
+            let total = match total {
+                Some(t) => t,
+                None if offset == 0 => 0,
+                None => {
+                    let mut st = db.prepare(&format!("{fts_cte}SELECT count(*){sql}"))?;
+                    st.query_row(rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())), |r| r.get::<_, i64>(0))? as u64
+                }
+            };
+            (items, total)
+        } else {
+            // 普通列表/筛选：保持 ORDER BY created_at DESC LIMIT 早停索引扫描，count(*) 走独立索引统计
+            let mut page_args: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+            page_args.push(&limit);
+            page_args.push(&offset);
+            let mut st = db.prepare(&format!("SELECT {}{sql} ORDER BY a.created_at DESC LIMIT ? OFFSET ?", Self::ASSET_COLS))?;
+            let items = st.query_map(rusqlite::params_from_iter(page_args), |r| Self::row_base(r, now))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(st);
+            let total: u64 = if offset == 0 && items.len() < limit as usize {
+                items.len() as u64
+            } else {
+                let mut st = db.prepare(&format!("SELECT count(*){sql}"))?;
+                st.query_row(rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())), |r| r.get::<_, i64>(0))? as u64
+            };
+            (items, total)
         };
-        sql.push_str(" ORDER BY a.created_at DESC LIMIT ? OFFSET ?");
-        args.push(Box::new(q.limit.unwrap_or(200).min(1000)));
-        args.push(Box::new(q.offset.unwrap_or(0)));
-        let mut st = db.prepare(&format!("SELECT a.*{sql}"))?;
-        let rows = st.query_map(rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())), |r| Self::row(&db, r))?;
-        Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
+        Self::hydrate_tags(&db, &mut items)?;
+        Ok((items, total))
     }
 
     /// 筛选条上的「来源」按钮
@@ -806,35 +918,42 @@ impl Library {
     /// 整理时要看的素材（新的在前）
     pub fn pick(&self, p: &Pick) -> Result<Vec<Asset>> {
         let db = self.db.lock().unwrap();
+        let now = crate::util::now_ms();
         let (cond, ids): (&str, Vec<i64>) = match p {
-            Pick::NotByUser => ("category_by != 'user'", vec![]),
-            Pick::Uncategorized => ("category_id IS NULL AND category_by != 'user'", vec![]),
-            Pick::Never => ("category_by = ''", vec![]),
+            Pick::NotByUser => ("a.category_by != 'user'", vec![]),
+            Pick::Uncategorized => ("a.category_id IS NULL AND a.category_by != 'user'", vec![]),
+            Pick::Never => ("a.category_by = ''", vec![]),
             Pick::Ids(v) => ("1=1", v.clone()),
         };
         let mut out = vec![];
         if let Pick::Ids(_) = p {
-            let mut st = db.prepare_cached("SELECT * FROM assets WHERE id = ?1")?;
+            let mut st = db.prepare_cached(&format!("SELECT {} FROM assets a WHERE a.id = ?1", Self::ASSET_COLS))?;
             for id in ids {
-                if let Some(a) = st.query_row([id], |r| Self::row(&db, r)).optional()? {
+                if let Some(a) = st.query_row([id], |r| Self::row_base(r, now)).optional()? {
                     out.push(a);
                 }
             }
+            Self::hydrate_tags(&db, &mut out)?;
             return Ok(out);
         }
-        let mut st = db.prepare(&format!("SELECT * FROM assets WHERE {cond} ORDER BY created_at DESC"))?;
-        let v = st.query_map([], |r| Self::row(&db, r))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st = db.prepare(&format!("SELECT {} FROM assets a WHERE {cond} ORDER BY a.created_at DESC", Self::ASSET_COLS))?;
+        let mut v = st.query_map([], |r| Self::row_base(r, now))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Self::hydrate_tags(&db, &mut v)?;
         Ok(v)
     }
 
     /// 用户亲手放进分类的最近几条：带进给模型的提示词当例子
     pub fn user_examples(&self, limit: u32) -> Result<Vec<(Asset, String)>> {
         let db = self.db.lock().unwrap();
-        let mut st = db.prepare(
-            "SELECT a.*, c.name AS cat_name FROM assets a JOIN categories c ON c.id = a.category_id WHERE a.category_by = 'user' ORDER BY a.created_at DESC LIMIT ?1",
-        )?;
-        let v = st.query_map([limit], |r| Ok((Self::row(&db, r)?, r.get::<_, String>("cat_name")?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(v)
+        let now = crate::util::now_ms();
+        let mut st = db.prepare(&format!(
+            "SELECT {}, c.name AS cat_name FROM assets a JOIN categories c ON c.id = a.category_id WHERE a.category_by = 'user' ORDER BY a.created_at DESC LIMIT ?1",
+            Self::ASSET_COLS
+        ))?;
+        let pairs: Vec<(Asset, String)> = st.query_map([limit], |r| Ok((Self::row_base(r, now)?, r.get::<_, String>("cat_name")?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let (mut assets, cats): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+        Self::hydrate_tags(&db, &mut assets)?;
+        Ok(assets.into_iter().zip(cats).collect())
     }
 
     /// 用户亲手定过分类的素材：(素材 id, 分类 id，放进未分类的是 None)
@@ -914,12 +1033,36 @@ impl Library {
             return Ok(None);
         }
         let db = self.db.lock().unwrap();
-        let mut st = db.prepare_cached(
-            "SELECT * FROM assets WHERE (source_url = ?1 OR (?2 AND page_url = ?1 AND kind = 'video')) AND live = 0 AND clip = 0 AND kind NOT IN ('page', 'site')
-             ORDER BY parent_id IS NOT NULL, created_at DESC LIMIT 20",
-        )?;
-        let rows = st.query_map(params![url, page], |r| Self::row(&db, r))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows.into_iter().find(|a| a.exists))
+        let now = crate::util::now_ms();
+        // 拆成可走局部索引（assets_source_url / assets_page_url）的查询，避免带参数的 OR 退化成全表扫描
+        let rows: Vec<Asset> = if page {
+            let mut st = db.prepare_cached(&format!(
+                "SELECT {} FROM assets a
+                 WHERE a.id IN (
+                   SELECT id FROM assets WHERE source_url = ?1
+                   UNION
+                   SELECT id FROM assets WHERE page_url = ?1 AND kind = 'video'
+                 ) AND a.live = 0 AND a.clip = 0 AND a.kind NOT IN ('page', 'site')
+                 ORDER BY a.parent_id IS NOT NULL, a.created_at DESC LIMIT 20",
+                Self::ASSET_COLS
+            ))?;
+            let v = st.query_map([url], |r| Self::row_base(r, now))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            v
+        } else {
+            let mut st = db.prepare_cached(&format!(
+                "SELECT {} FROM assets a
+                 WHERE a.source_url = ?1 AND a.live = 0 AND a.clip = 0 AND a.kind NOT IN ('page', 'site')
+                 ORDER BY a.parent_id IS NOT NULL, a.created_at DESC LIMIT 20",
+                Self::ASSET_COLS
+            ))?;
+            let v = st.query_map([url], |r| Self::row_base(r, now))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            v
+        };
+        let mut found = rows.into_iter().find(|a| a.exists);
+        if let Some(a) = found.as_mut() {
+            Self::hydrate_tags(&db, std::slice::from_mut(a))?;
+        }
+        Ok(found)
     }
 }
 

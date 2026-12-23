@@ -1,6 +1,7 @@
 //! 字幕：两条路径。
 //! - 平台字幕：yt-dlp `--write-subs --write-auto-subs`，速度快、准确
-//! - 本地识别：faster-whisper（参考 Buzz 的做法，以 sidecar 进程运行，模型按需下载）
+//! - 本地识别：优先原生 whisper.cpp（`whisper-cli`，Apple Silicon 默认启用 Metal GPU + Flash Attention 加速），
+//!   不可用时自动回退 faster-whisper（Python sidecar 进程，模型按需下载）
 //!
 //! 导出 SRT / VTT / TXT；可选调用 OpenAI 兼容接口（本地 Ollama 或远程）翻译；
 //! 烧录见 `ffmpeg::burn_subtitles`。识别出的文字写回素材库，参与全文检索。
@@ -149,8 +150,11 @@ pub async fn tracks(core: &Core, url: &str) -> Result<Vec<Track>> {
     Ok(tracks_from_info(&v))
 }
 
-/// 本地识别组件（faster-whisper）装好了没有。
+/// 本地识别组件（whisper.cpp 或 faster-whisper）装好了没有。
 pub async fn whisper_available(tools: &crate::tools::Toolbox) -> bool {
+    if tools.whisper_cli_version().await.is_some() {
+        return true;
+    }
     match tools.command(Tool::Python) {
         Ok(mut c) => crate::tools::output(c.args(["-c", "import faster_whisper"])).await.map(|o| o.status.success()).unwrap_or(false),
         Err(_) => false,
@@ -522,7 +526,109 @@ pub async fn from_url(core: &Core, o: UrlSubs, on: impl Fn(f64, &str)) -> Result
     }))
 }
 
-/// 本地识别。
+/// 解析 whisper-cli `-pp` 输出的进度行：`whisper_print_progress_callback: progress =  78%` → `0.78`
+pub(crate) fn whisper_cpp_progress(line: &str) -> Option<f64> {
+    let idx = line.find("progress =")?;
+    let rest = line[idx + "progress =".len()..].trim();
+    let num = rest.trim_end_matches('%').trim().parse::<f64>().ok()?;
+    Some((num / 100.0).clamp(0.0, 1.0))
+}
+
+/// 解析 whisper-cli `-oj` 输出的 JSON 文件
+pub(crate) fn parse_whisper_cpp_json(body: &str, fallback_lang: Option<&str>) -> Result<(Vec<Cue>, String)> {
+    let v: serde_json::Value = serde_json::from_str(body).context(tr!("语音识别没有完成"))?;
+    let language = v["result"]["language"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_lang.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("")
+        .to_string();
+    let mut cues = vec![];
+    if let Some(items) = v["transcription"].as_array() {
+        for item in items {
+            let text = item["text"].as_str().unwrap_or("").trim();
+            if text.is_empty() || matches!(text, "[BLANK_AUDIO]" | "(BLANK_AUDIO)") {
+                continue;
+            }
+            let start = item["offsets"]["from"]
+                .as_f64()
+                .map(|ms| ms / 1000.0)
+                .or_else(|| item["timestamps"]["from"].as_str().and_then(parse_ts))
+                .unwrap_or(0.0);
+            let end = item["offsets"]["to"]
+                .as_f64()
+                .map(|ms| ms / 1000.0)
+                .or_else(|| item["timestamps"]["to"].as_str().and_then(parse_ts))
+                .unwrap_or(start);
+            cues.push(Cue { start, end: end.max(start), text: text.to_string() });
+        }
+    }
+    Ok((cues, language))
+}
+
+/// 原生 whisper.cpp（`whisper-cli`）本地识别：macOS 自动走 Metal GPU + Flash Attention 加速。
+async fn whisper_cpp(
+    core: &Core,
+    tools: &crate::tools::Toolbox,
+    wav: &Path,
+    work: &Path,
+    lang: Option<&str>,
+    model: &str,
+    mut on: impl FnMut(f64),
+) -> Result<(Vec<Cue>, String)> {
+    let model_path = core.ggml_model_path(model);
+    let out_prefix = work.join("out");
+    let threads = std::thread::available_parallelism().map(|n| n.get().clamp(2, 8)).unwrap_or(4);
+    let lang_arg = lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(lang_base)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "auto".to_string());
+    let mut c = tools.command(Tool::WhisperCli)?;
+    c.arg("-m")
+        .arg(&model_path)
+        .arg("-f")
+        .arg(wav)
+        .arg("-l")
+        .arg(&lang_arg)
+        .arg("-t")
+        .arg(threads.to_string())
+        .arg("-pp")
+        .arg("-oj")
+        .arg("-of")
+        .arg(&out_prefix);
+    if std::env::var_os("CAPTAE_WHISPER_NO_GPU").is_some_and(|v| !v.is_empty() && v != "0") {
+        c.arg("-ng");
+    }
+    c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let mut child = crate::tools::spawn(&mut c).context(tr!("启动语音识别失败"))?;
+    let mut err_lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    while let Some(l) = err_lines.next_line().await? {
+        if let Some(p) = whisper_cpp_progress(&l) {
+            on(p);
+        }
+        if tail.len() >= 40 {
+            tail.pop_front();
+        }
+        tail.push_back(l);
+    }
+    let st = child.wait().await?;
+    let stderr = tail.into_iter().collect::<Vec<_>>().join("\n");
+    if !st.success() {
+        tracing::warn!("whisper.cpp 识别没有完成（{st}）：{}", stderr.trim());
+        bail!(crate::whisper_setup::whisper_failure(st.code(), &stderr));
+    }
+    let json_path = work.join("out.json");
+    let body = tokio::fs::read_to_string(&json_path).await.with_context(|| tr!("语音识别没有完成"))?;
+    let res = parse_whisper_cpp_json(&body, lang)?;
+    on(1.0);
+    Ok(res)
+}
+
+/// 本地识别。优先走原生 whisper.cpp（Metal GPU 加速），不可用时回退 Python faster-whisper。
 pub async fn whisper(core: &Core, media: &Path, lang: Option<&str>, model: &str, mut on: impl FnMut(f64)) -> Result<(Vec<Cue>, String)> {
     // 模型还没下载：先带进度下完（占前 40%），不然识别会在 0% 停好几分钟
     let split = if core.whisper_model_ready(model) { 0.0 } else { 0.4 };
@@ -537,6 +643,9 @@ pub async fn whisper(core: &Core, media: &Path, lang: Option<&str>, model: &str,
     let _work = crate::tasks::Scratch::new(&work);
     let wav = work.join("audio.wav");
     crate::ffmpeg::to_wav16k(&tools, media, &wav).await?;
+    if core.use_whisper_cpp() {
+        return whisper_cpp(core, &tools, &wav, &work, lang, model, on).await;
+    }
     let script = core.paths.data.join("captae_whisper.py");
     if tokio::fs::read_to_string(&script).await.ok().as_deref() != Some(WHISPER_SCRIPT) {
         tokio::fs::write(&script, WHISPER_SCRIPT).await?;
@@ -663,13 +772,13 @@ pub async fn run(core: &Core, asset_id: i64, url: &str, media: &Path, o: &SubOpt
         }
         Source::Whisper => {
             let (c, l) = whisper(core, media, o.language.as_deref(), &model, &mut on).await?;
-            (c, l, "faster-whisper")
+            (c, l, if core.use_whisper_cpp() { "whisper.cpp" } else { "faster-whisper" })
         }
         Source::Auto => match platform(core, url, o.language.as_deref(), &work).await {
             Ok((c, l)) => (c, l, "platform"),
             Err(_) => {
                 let (c, l) = whisper(core, media, o.language.as_deref(), &model, &mut on).await?;
-                (c, l, "faster-whisper")
+                (c, l, if core.use_whisper_cpp() { "whisper.cpp" } else { "faster-whisper" })
             }
         },
     };
@@ -1106,6 +1215,65 @@ mod tests {
         let auto = vec![t("ko-orig", true)];
         assert_eq!(pick_track(&auto, None, "zh-CN").unwrap().code, "ko-orig");
         assert!(pick_track(&[], None, "en").is_none());
+    }
+
+    #[test]
+    fn whisper_cpp_parsers() {
+        assert_eq!(whisper_cpp_progress("whisper_print_progress_callback: progress =  78%"), Some(0.78));
+        assert_eq!(whisper_cpp_progress("whisper_print_progress_callback: progress = 100%"), Some(1.0));
+        assert_eq!(whisper_cpp_progress("whisper_init_state: kv self size = 3.15 MB"), None);
+        let json = r#"{
+            "result": { "language": "zh" },
+            "transcription": [
+                { "offsets": { "from": 0, "to": 1500 }, "text": " 你好，世界。" },
+                { "offsets": { "from": 1500, "to": 2000 }, "text": " [BLANK_AUDIO] " },
+                { "timestamps": { "from": "00:00:02,000", "to": "00:00:04,500" }, "text": "  Captae 加速成功 " }
+            ]
+        }"#;
+        let (cues, lang) = parse_whisper_cpp_json(json, Some("en")).unwrap();
+        assert_eq!(lang, "zh");
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0], Cue { start: 0.0, end: 1.5, text: "你好，世界。".into() });
+        assert_eq!(cues[1], Cue { start: 2.0, end: 4.5, text: "Captae 加速成功".into() });
+    }
+
+    /// whisper.cpp 端到端测试（假的 ffmpeg + 假的 whisper-cli）：验证参数、进度回调、JSON 解析与临时目录清理
+    #[tokio::test]
+    async fn whisper_cpp_fake_cli_end_to_end() {
+        use crate::tools::testkit;
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::config::Paths::portable(&dir.path().join("home"));
+        paths.ensure().unwrap();
+        let ff = testkit::fake(dir.path(), "ffmpeg", "for a; do last=\"$a\"; done\nprintf RIFF > \"$last\"", "[IO.File]::WriteAllText($args[-1], 'RIFF')");
+        let cli = testkit::fake(
+            dir.path(),
+            "whisper-cli",
+            "prev=\"\"; out=\"\"\nfor a; do if [ \"$prev\" = \"-of\" ]; then out=\"$a\"; fi; prev=\"$a\"; done\necho 'whisper_print_progress_callback: progress =  50%' >&2\necho 'whisper_print_progress_callback: progress = 100%' >&2\nprintf '{\"result\":{\"language\":\"en\"},\"transcription\":[{\"offsets\":{\"from\":100,\"to\":2300},\"text\":\" Hello Metal\"}]}' > \"$out.json\"",
+            "$i = [Array]::IndexOf($args, '-of')\n$out = $args[$i + 1]\n[Console]::Error.WriteLine('whisper_print_progress_callback: progress =  50%')\n[Console]::Error.WriteLine('whisper_print_progress_callback: progress = 100%')\n[IO.File]::WriteAllText(\"$out.json\", '{\"result\":{\"language\":\"en\"},\"transcription\":[{\"offsets\":{\"from\":100,\"to\":2300},\"text\":\" Hello Metal\"}]}')",
+        );
+        // 把假的 whisper-cli 放进 sidecar_dir，避免受本机环境变量干扰
+        let sidecar = dir.path().join("bin");
+        std::fs::create_dir_all(&sidecar).unwrap();
+        let cli_dst = sidecar.join(if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" });
+        std::fs::copy(&cli, &cli_dst).unwrap();
+        let ggml_dir = paths.data.join("models/whisper-cpp");
+        std::fs::create_dir_all(&ggml_dir).unwrap();
+        std::fs::write(ggml_dir.join("ggml-tiny.bin"), b"fake-ggml").unwrap();
+        let media = dir.path().join("demo.mp4");
+        std::fs::write(&media, b"x").unwrap();
+        let core = Core::open(crate::queue::Options { paths: paths.clone(), sidecar_dir: Some(sidecar), restore: false }).await.unwrap();
+        core.patch_settings(&serde_json::json!({"ffmpegPath": ff.display().to_string()})).unwrap();
+        assert!(core.use_whisper_cpp());
+        assert_eq!(core.whisper_models(), vec!["tiny"]);
+        let seen = Arc::new(Mutex::new(Vec::<f64>::new()));
+        let seen2 = seen.clone();
+        let (cues, lang) = whisper(&core, &media, None, "tiny", move |p| seen2.lock().unwrap().push(p)).await.unwrap();
+        assert_eq!(lang, "en");
+        assert_eq!(cues, vec![Cue { start: 0.1, end: 2.3, text: "Hello Metal".into() }]);
+        let pts = seen.lock().unwrap().clone();
+        assert!(pts.iter().any(|&p| (p - 0.5).abs() < 0.01) && pts.last().copied() == Some(1.0), "{pts:?}");
+        assert!(!std::fs::read_dir(&paths.work).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("whisper-")));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
@@ -359,7 +360,8 @@ fn seq_iv(seq: u64) -> [u8; 16] {
 
 struct Shared {
     keys: Mutex<HashMap<String, [u8; 16]>>,
-    bytes: Mutex<f64>,
+    /// 已接收字节数（无锁原子计数，避免多路分片并发读块时竞争 Mutex）
+    bytes: AtomicU64,
     /// 最后一个一直没下好的分片的原因（错误分类用）
     last_err: Mutex<Option<String>>,
 }
@@ -381,15 +383,16 @@ async fn fetch_segment(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap
     if !resp.status().is_success() {
         bail!("HTTP {}", resp.status().as_u16());
     }
-    let mut body = Vec::new();
+    let mut body = resp.content_length().map(|n| Vec::with_capacity(n.min(16 * 1024 * 1024) as usize)).unwrap_or_default();
     let mut stream = resp.bytes_stream();
     use futures_util::StreamExt;
-    let mut counted = 0.0;
+    let mut counted: u64 = 0;
     let res: Result<()> = async {
         while let Some(c) = tokio::time::timeout(IDLE, stream.next()).await.map_err(|_| anyhow!(tr!("30 秒没有收到数据")))? {
             let c = c?;
-            counted += c.len() as f64;
-            *sh.bytes.lock().await += c.len() as f64;
+            let n = c.len() as u64;
+            counted += n;
+            sh.bytes.fetch_add(n, Ordering::Relaxed);
             body.extend_from_slice(&c);
         }
         Ok(())
@@ -397,7 +400,7 @@ async fn fetch_segment(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap
     .await;
     if let Err(e) = res {
         // 这次没下完，已经算进进度里的字节退回去，重试时再算
-        *sh.bytes.lock().await -= counted;
+        sh.bytes.fetch_sub(counted, Ordering::Relaxed);
         return Err(e);
     }
     if let Some(k) = &seg.key {
@@ -451,7 +454,7 @@ async fn download_segments(ctx: &Ctx, media: &Media, dir: &Path, offset: usize, 
             todo.push(i);
         }
     }
-    let sh = Arc::new(Shared { keys: Mutex::new(HashMap::new()), bytes: Mutex::new(0.0), last_err: Mutex::new(None) });
+    let sh = Arc::new(Shared { keys: Mutex::new(HashMap::new()), bytes: AtomicU64::new(0), last_err: Mutex::new(None) });
     let sem = Arc::new(tokio::sync::Semaphore::new(parallel(ctx.settings.threads)));
     let mut set = tokio::task::JoinSet::new();
     for i in todo {
@@ -466,15 +469,16 @@ async fn download_segments(ctx: &Ctx, media: &Media, dir: &Path, offset: usize, 
             loop {
                 match fetch_segment(&http, &seg, &headers, &jar, &sh).await {
                     Ok(data) => {
-                        let tmp = path.with_extension("part");
-                        let ok = async {
-                            let mut f = tokio::fs::File::create(&tmp).await?;
-                            f.write_all(&data).await?;
-                            f.flush().await?;
-                            tokio::fs::rename(&tmp, &path).await
-                        }
-                        .await;
-                        if ok.is_ok() {
+                        let p2 = path.clone();
+                        let ok = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                            let tmp = p2.with_extension("part");
+                            std::fs::write(&tmp, &data)?;
+                            std::fs::rename(&tmp, &p2)
+                        })
+                        .await
+                        .map(|r| r.is_ok())
+                        .unwrap_or(false);
+                        if ok {
                             h.update(|j| {
                                 j.segs[offset + i] = SegState::Done;
                                 if tries > 0 {
@@ -515,12 +519,17 @@ async fn download_segments(ctx: &Ctx, media: &Media, dir: &Path, offset: usize, 
     let mut meter = SpeedMeter::default();
     let mut last_pct_logged = 0usize;
     let done0 = ctx.h.snapshot().segs.iter().filter(|s| **s == SegState::Done).count();
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
     loop {
-        tokio::select! {
-            r = set.join_next() => { if r.is_none() { break; } }
-            _ = tokio::time::sleep(std::time::Duration::from_millis(400)) => {}
+        let finished = tokio::select! {
+            r = set.join_next() => r.is_none(),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => false,
+        };
+        if !finished && last_emit.elapsed() < std::time::Duration::from_millis(120) {
+            continue;
         }
-        let b = *sh.bytes.lock().await;
+        last_emit = std::time::Instant::now();
+        let b = sh.bytes.load(Ordering::Relaxed) as f64;
         let sp = meter.push(b);
         ctx.h.update(|j| {
             let done = j.segs.iter().filter(|s| **s == SegState::Done).count();
@@ -535,6 +544,9 @@ async fn download_segments(ctx: &Ctx, media: &Media, dir: &Path, offset: usize, 
             }
             last_pct_logged = pct;
         });
+        if finished {
+            break;
+        }
     }
     let why = sh.last_err.lock().await.clone();
     Ok((paths, why))
@@ -555,18 +567,32 @@ fn seg_failure(why: &str, url: &str) -> Failure {
     }
 }
 
-/// 分片按顺序写成一个文件。
+/// 分片按顺序写成一个文件（单次阻塞线程 + 1 MB 大缓冲流式拷贝，比逐个分片切 async 线程池和 ffconcat 多次重开 demuxer 都快）。
 async fn concat(paths: &[PathBuf], init: Option<&[u8]>, out: &Path) -> Result<()> {
-    let mut f = tokio::fs::File::create(out).await?;
-    if let Some(i) = init {
-        f.write_all(i).await?;
-    }
-    for p in paths {
-        let b = tokio::fs::read(p).await?;
-        f.write_all(&b).await?;
-    }
-    f.flush().await?;
-    Ok(())
+    let paths = paths.to_vec();
+    let init = init.map(|b| b.to_vec());
+    let out = out.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        use std::io::Write;
+        let mut f = std::io::BufWriter::with_capacity(1024 * 1024, std::fs::File::create(&out)?);
+        if let Some(i) = init {
+            f.write_all(&i)?;
+        }
+        let mut buf = vec![0u8; 256 * 1024];
+        for p in &paths {
+            let mut src = std::fs::File::open(p)?;
+            loop {
+                let n = std::io::Read::read(&mut src, &mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                f.write_all(&buf[..n])?;
+            }
+        }
+        f.flush()?;
+        Ok(())
+    })
+    .await?
 }
 
 /// 下载选中的清晰度并生成 MP4。
@@ -574,12 +600,23 @@ pub async fn download(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: 
     let req = ctx.h.snapshot().req;
     let headers = req.headers.clone();
     let jar = ctx.auth.jar();
-    let media = parse_media(&fetch_text(&ctx.http, media_url, &headers, &jar).await?, &Url::parse(media_url)?)?;
+    // 音视频播放列表并行拉取
+    let (media_text, audio_text) = match audio_url {
+        Some(u) => {
+            let (vt, at) = tokio::try_join!(
+                fetch_text(&ctx.http, media_url, &headers, &jar),
+                fetch_text(&ctx.http, u, &headers, &jar),
+            )?;
+            (vt, Some((u, at)))
+        }
+        None => (fetch_text(&ctx.http, media_url, &headers, &jar).await?, None),
+    };
+    let media = parse_media(&media_text, &Url::parse(media_url)?)?;
     if media.segments.is_empty() {
         return Err(Failure::new(ErrorCode::NoMedia, tr!("分片列表是空的"), format!("no segments: {media_url}")).into());
     }
-    let audio = match audio_url {
-        Some(u) => Some(parse_media(&fetch_text(&ctx.http, u, &headers, &jar).await?, &Url::parse(u)?)?),
+    let audio = match audio_text {
+        Some((u, t)) => Some(parse_media(&t, &Url::parse(u)?)?),
         None => None,
     };
     let nv = media.segments.len();
@@ -594,43 +631,53 @@ pub async fn download(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: 
         }
     });
     let work = ctx.paths.work.join(format!("hls-{}", crate::util::url_key(media_url)));
-    let (vpaths, verr) = download_segments(ctx, &media, &work.join("v"), 0, &headers, &jar).await?;
-    let (apaths, aerr) = match &audio {
+    // 视频轨与音频轨并行下载（原来先等视频全下完才开始下音频）
+    let vdir = work.join("v");
+    let adir = work.join("a");
+    let ((vpaths, verr), (apaths, aerr)) = match &audio {
         Some(a) => {
-            let (p, e) = download_segments(ctx, a, &work.join("a"), nv, &headers, &jar).await?;
-            (Some(p), e)
+            let (vr, ar) = tokio::try_join!(
+                download_segments(ctx, &media, &vdir, 0, &headers, &jar),
+                download_segments(ctx, a, &adir, nv, &headers, &jar),
+            )?;
+            (vr, (Some(ar.0), ar.1))
         }
-        None => (None, None),
+        None => (download_segments(ctx, &media, &vdir, 0, &headers, &jar).await?, (None, None)),
     };
     let failed = ctx.h.snapshot().segs.iter().filter(|s| **s == SegState::Failed).count();
     if failed > 0 {
         return Err(seg_failure(&aerr.or(verr).unwrap_or_default(), media_url).into());
     }
 
-    // 合并
+    // 合并：音视频初始化段拉取与分片物理拼接并行执行
     ctx.h.update(|j| {
         j.phase = crate::model::Phase::Merge;
         j.merge = 0.0;
         j.speed = 0.0;
         j.log(tr!("下载完成，正在生成视频文件"));
     });
-    let init = match &media.map {
-        Some(u) => Some(fetch_init(&ctx.http, u, &headers, &jar).await?),
-        None => None,
-    };
     let joined_v = work.join(if media.map.is_some() { "video.mp4" } else { "video.ts" });
-    concat(&vpaths, init.as_deref(), &joined_v).await?;
-    let joined_a = if let (Some(a), Some(p)) = (&audio, &apaths) {
-        let init = match &a.map {
+    let v_join = async {
+        let init = match &media.map {
             Some(u) => Some(fetch_init(&ctx.http, u, &headers, &jar).await?),
             None => None,
         };
-        let jp = work.join(if a.map.is_some() { "audio.mp4" } else { "audio.ts" });
-        concat(p, init.as_deref(), &jp).await?;
-        Some(jp)
-    } else {
-        None
+        concat(&vpaths, init.as_deref(), &joined_v).await
     };
+    let a_join = async {
+        if let (Some(a), Some(p)) = (&audio, &apaths) {
+            let init = match &a.map {
+                Some(u) => Some(fetch_init(&ctx.http, u, &headers, &jar).await?),
+                None => None,
+            };
+            let jp = work.join(if a.map.is_some() { "audio.mp4" } else { "audio.ts" });
+            concat(p, init.as_deref(), &jp).await?;
+            Ok::<Option<PathBuf>, anyhow::Error>(Some(jp))
+        } else {
+            Ok(None)
+        }
+    };
+    let (_, joined_a) = tokio::try_join!(v_join, a_join)?;
     ctx.h.update(|j| j.merge = 30.0);
 
     // 没有 ffmpeg（手机上，看 Runner）：用 Rust 封装（engine/remux.rs），不转码
@@ -783,7 +830,7 @@ pub async fn record(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: &P
     let work = ctx.paths.work.join(format!("hls-rec-{}-{}", crate::util::url_key(media_url), crate::util::now_ms()));
     tokio::fs::create_dir_all(&work).await?;
     ctx.note_raw(&work);
-    let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: Mutex::new(0.0), last_err: Mutex::new(None) };
+    let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: AtomicU64::new(0), last_err: Mutex::new(None) };
     let mut v = LiveTrack::new(media_url, work.join("video"));
     let mut a = audio_url.map(|u| LiveTrack::new(u, work.join("audio")));
     let mut meter = SpeedMeter::default();
@@ -916,7 +963,7 @@ async fn sample_track(http: &reqwest::Client, url: &str, headers: &BTreeMap<Stri
     if media.segments.is_empty() {
         return Err(Failure::new(ErrorCode::NoMedia, tr!("分片列表是空的"), format!("no segments: {url}")).into());
     }
-    let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: Mutex::new(0.0), last_err: Mutex::new(None) };
+    let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: AtomicU64::new(0), last_err: Mutex::new(None) };
     let mut f = tokio::fs::File::create(out).await?;
     if let Some(m) = &media.map {
         f.write_all(&fetch_init(http, m, headers, jar).await?).await?;

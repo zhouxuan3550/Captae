@@ -107,6 +107,26 @@ export function Downloads() {
     [all],
   );
   const list = lists[tab];
+  // 预计算每个排队任务前面有几个活跃任务（O(N log N) 替代渲染循环里的 O(N²)）
+  const aheadMap = useMemo(() => {
+    const m = new Map<number, number>();
+    const active = all.filter((x) => isActive(x) && !x.choose && !x.boost && x.state !== "pause");
+    if (!active.length) return m;
+    const pris = active.map((x) => x.pri).sort((a, b) => a - b);
+    for (const j of list) {
+      if (j.state !== "queue" || j.boost) continue;
+      // 二分统计 pri < j.pri 的个数
+      let lo = 0;
+      let hi = pris.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (pris[mid] < j.pri) lo = mid + 1;
+        else hi = mid;
+      }
+      m.set(j.id, lo);
+    }
+    return m;
+  }, [all, list]);
   // 浏览器插件交来的字幕任务（core 的 subs 任务）：列在各页签最上面（正在下 / 好了 / 没下成），取消了的不列
   const tasks = useApp((s) => s.tasks);
   const subs = useMemo(() => {
@@ -592,7 +612,7 @@ export function Downloads() {
                     view={viewOf(j, !!wait[j.id])}
                     waitKind={wait[j.id]}
                     selected={selected?.id === j.id}
-                    ahead={queueAhead(j, jobs)}
+                    ahead={aheadMap.get(j.id) ?? 0}
                     layoutOn={list.length <= 40}
                     minute={tab === "done" ? minute : 0}
                     onSelect={selectRow}

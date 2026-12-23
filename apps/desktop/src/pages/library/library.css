@@ -90,6 +90,9 @@
   user-select: none;
   -webkit-user-select: none;
   outline: none;
+  /* 视口外素材卡片跳过布局与绘制，素材量上千时大幅降低滚动开销 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 204px;
 }
 .lib-tile:focus-visible {
   outline: 2px solid var(--aui-focus);
