@@ -37,6 +37,7 @@ export function CaptaeLogo({ size = 22 }: { size?: number }) {
         </linearGradient>
       </defs>
       <path d="M0 18C0 5.4 5.4 0 18 0h28c12.6 0 18 5.4 18 18v28c0 12.6-5.4 18-18 18H18C5.4 64 0 58.6 0 46Z" fill={`url(#${gid})`} />
+      <path d="M1 18C1 6 6 1 18 1h28c12 0 17 5 17 17v28c0 12-5 17-17 17H18C6 63 1 58 1 46Z" fill="none" stroke="var(--logo-edge)" strokeWidth="2" />
       <g transform="translate(14.6 14.6) scale(1.45)" fill="none" stroke="#fff" strokeWidth="2.35" strokeLinecap="round" strokeLinejoin="round">
         <path d={MARK} />
         <circle cx="12" cy="12" r="2.6" />
@@ -65,7 +66,8 @@ export function siteIconOf(key?: string | null): string | undefined {
 
 export function SiteIcon({ site, size = 13 }: { site?: string | null; size?: number }) {
   const src = siteIconOf(site);
-  if (src) return <img className="cp-site-ico" src={src} alt="" width={size} height={size} />;
+  const mono = src === tiktok || src === x;
+  if (src) return <img className="cp-site-ico" src={src} alt="" width={size} height={size} data-mono={mono || undefined} />;
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden style={{ flex: "none" }}>
       <circle cx="12" cy="12" r="9" />
@@ -153,7 +155,7 @@ export function ProgressBar({ p, tone, indeterminate, tick = 300, label }: { p: 
 export function MiniRing({ p, busy }: { p: number; busy?: boolean }) {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden style={{ transform: "rotate(-90deg)", flex: "none" }}>
-      <circle cx="8" cy="8" r="6" fill="none" stroke="rgba(0,0,0,.12)" strokeWidth="2" />
+      <circle cx="8" cy="8" r="6" fill="none" stroke="var(--line-2)" strokeWidth="2" />
       {!busy && <circle cx="8" cy="8" r="6" fill="none" stroke="var(--accent)" strokeWidth="2" pathLength={100} strokeDasharray={`${Math.max(0, Math.min(1, p)) * 100} 100`} strokeLinecap="round" />}
       {busy && <circle className="cp-pulse" cx="8" cy="8" r="2.5" fill="var(--ink-3)" />}
     </svg>
@@ -186,7 +188,7 @@ export function Countdown({ until, children }: { until: number; children: (left:
   return (
     <div className="cp-countdown" style={{ ["--countdown" as string]: `${total}s` }}>
       <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-        <circle cx="8" cy="8" r="6" fill="none" stroke="rgba(0,0,0,.12)" strokeWidth="2" />
+        <circle cx="8" cy="8" r="6" fill="none" stroke="var(--line-2)" strokeWidth="2" />
         <circle className="run" cx="8" cy="8" r="6" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" pathLength={100} style={steps} />
       </svg>
       <span>{children(left)}</span>

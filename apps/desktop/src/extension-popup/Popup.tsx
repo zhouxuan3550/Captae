@@ -814,7 +814,7 @@ function Thumb({ it }: { it: Item }) {
 function Ring({ p, busy }: { p: number; busy: boolean }) {
   return (
     <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden className="xp-ringsvg">
-      <circle cx="8" cy="8" r="6" fill="none" stroke="rgba(0,0,0,.12)" strokeWidth="2" />
+      <circle cx="8" cy="8" r="6" fill="none" stroke="var(--line-2)" strokeWidth="2" />
       {busy ? (
         <circle className="cp-pulse" cx="8" cy="8" r="2.5" fill="var(--ink-3)" />
       ) : (

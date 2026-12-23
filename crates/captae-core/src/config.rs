@@ -191,6 +191,8 @@ pub struct Settings {
     pub cookies_from_browser: String,
     /// 界面语言：空 = 跟随系统（系统的首选语言都不支持时用英文）；zh-CN / en / zh-TW / ja / ko / es / fr / de。见 i18n.rs
     pub language: String,
+    /// 界面外观：空或 system = 跟随系统；light 浅色 / dark 深色
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -227,6 +229,7 @@ impl Default for Settings {
             proxy_url: String::new(),
             cookies_from_browser: String::new(),
             language: String::new(),
+            theme: String::new(),
         }
     }
 }

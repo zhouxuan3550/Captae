@@ -33,6 +33,21 @@ async function syncLang(code) {
   for (const tab of await chrome.tabs.query({})) badge(tab.id);
 }
 
+/* 界面外观：跟 Captae 设置里的 theme（''/system 跟随系统、light 浅色、dark 深色），供工具栏面板、ai.html、login.html 读取 */
+let currentTheme = '';
+const parseTheme = t => (t === 'light' || t === 'dark' ? t : '');
+const themeReady = (async () => {
+  const { theme } = await chrome.storage.local.get('theme');
+  currentTheme = parseTheme(theme);
+})();
+async function syncTheme(code) {
+  await themeReady;
+  const next = parseTheme(code);
+  if (next === currentTheme) return;
+  currentTheme = next;
+  await chrome.storage.local.set({ theme: next });
+}
+
 const HOST = 'app.captae.bridge';
 const MAX_ITEMS = 60;
 const VERSION = chrome.runtime.getManifest().version;
@@ -330,6 +345,7 @@ async function connState() {
     const h = await native('hello', { version: VERSION, browser: browserName(), caps: ['login'] }, 10000);
     r = { conn: h.app ? 'ok' : 'off', clipboardApp: !!h.clipboard, hostVersion: h.version || '', appVersion: h.appVersion || '' };
     syncLang(h.lang).catch(() => {});
+    syncTheme(h.theme).catch(() => {});
     followApp(h.appVersion || h.version || '').catch(() => {});
   } catch (e) {
     if (e.code === 'HOST_MISSING') r = { conn: 'nohost' };
@@ -851,6 +867,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       case 'settings': await chrome.storage.local.set(m.patch || {}); broadcastSettings(); return settings();
       case 'get-settings': return settings();
       case 'lang': await langReady; return lang();
+      case 'theme': await themeReady; return currentTheme;
       // 网页里复制了东西：是视频链接就让宿主记下来（不弹任何东西；1 分钟内打开 Captae 时它来问，见 content.js 末尾）
       // X 帖子做成图片：帖子数据和卡片里的图片（lib/xcard.js）
       case 'x-post': return xPost(m.id);

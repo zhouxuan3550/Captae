@@ -119,7 +119,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .cp-ob-skip:hover {
-    background: rgba(255, 255, 255, 0.84);
+    background: var(--glass-strong);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -200,10 +200,10 @@
   color: var(--ink);
   font-size: 13px;
   font-weight: 580;
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  box-shadow: var(--glass-edge), 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 6px 18px -6px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--glass-edge), 0 0 0 0.5px var(--line), 0 6px 18px -6px rgba(0, 0, 0, 0.35);
 }
 .cp-ob-f-xbtn.plain {
   padding-left: 11px;
@@ -226,7 +226,7 @@
   font-size: 13.5px;
 }
 .cp-ob-f-xmenu .item.hl {
-  background: rgba(0, 0, 0, 0.06);
+  background: var(--select);
 }
 .cp-ob-f-xmenu small {
   margin-left: 6px;
@@ -297,7 +297,7 @@
   .cp-ob .cp-frag,
   .cp-ob-f-xbtn,
   .cp-ob-skip {
-    background: #ffffff;
+    background: var(--card);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -357,7 +357,7 @@
   margin: 18px -10px 0;
   padding: 9px 12px 9px 10px;
   border-radius: 16px;
-  background: rgba(0, 0, 0, 0.04);
+  background: var(--hover);
 }
 .cp-ob-do > .tile {
   width: 40px;
@@ -367,7 +367,7 @@
   place-items: center;
   color: var(--ink);
   background: var(--card);
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--sh-card);
 }
 .cp-ob-do .txt {
   display: block;
@@ -513,8 +513,8 @@
   margin: 8px 0 2px;
   padding: 2px 4px 6px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.52);
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  background: var(--side-card);
+  box-shadow: 0 0 0 0.5px var(--line);
 }
 /* 进度环 14px 放在 16px 的图标列正中（卡片 4px + 这里 5px + 环 1px 外边距 = 10px） */
 .cp-ck-head {

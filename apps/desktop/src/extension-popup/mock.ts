@@ -159,6 +159,8 @@ export function createMock(q: URLSearchParams) {
       case "settings":
         Object.assign(settings, m.patch);
         return settings;
+      case "theme":
+        return q.get("theme") || "";
       // 「在浏览器里登录」的过渡页（login.html）：&login=gone 这一次已经结束；&login=fail 连不上；默认一直停在「正在打开登录页」（演示里不跳走）
       case "login-begin":
         if (q.get("login") === "gone") throw err("LOGIN_GONE");

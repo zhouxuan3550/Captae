@@ -61,6 +61,19 @@
 
   /* 遮罩：中灰洗白（实测 m2 E1、i1 A1：#f7f7f7 压到约 #c1c1c1），不是压黑 */
   --scrim: rgba(140, 140, 140, 0.5);
+  --drop-scrim: rgba(247, 247, 247, 0.55);
+
+  /* 语义补充变量：用于浅色/深色统一切换 */
+  --on-ink: #ffffff;
+  --side-card: rgba(255, 255, 255, 0.52);
+  --glass-composer: rgba(255, 255, 255, 0.74);
+  --entry-hover: rgba(255, 255, 255, 0.7);
+  --media-bg: #e6e6e6;
+  --skel-fill: #ececec;
+  --ob-bg: #f9f9f9;
+  --sh-hover: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 8px 22px -14px rgba(0, 0, 0, 0.25);
+  --sh-selected: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
+  --logo-edge: none;
 
   --font: Geist, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -113,8 +126,71 @@
     --glass: #ffffff;
     --glass-main: #f7f7f7;
     --glass-strong: #ffffff;
+    --glass-composer: #ffffff;
     --glass-dark: #1c1c1e;
   }
+}
+
+/* ---------------- 深色外观（中性灰黑，无色偏 + 深色轻玻璃） ---------------- */
+:root[data-theme="dark"] {
+  --side: #161618;
+  --main: #1e1e21;
+  --card: #26262a;
+  --well: #1a1a1d;
+  --hover: rgba(255, 255, 255, 0.055);
+  --select: rgba(255, 255, 255, 0.09);
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+
+  --ink: #f0f0f2;
+  --ink-2: #b4b4bc;
+  --ink-3: #86868f;
+  --ink-4: #5a5a63;
+
+  --accent: #0a84ff;
+  --accent-ink: #409cff;
+  --accent-soft: rgba(10, 132, 255, 0.18);
+
+  --ok: #30d158;
+  --warn: #ff9f0a;
+  --err: #ff453a;
+
+  --glass: rgba(38, 38, 42, 0.76);
+  --glass-main: rgba(30, 30, 33, 0.78);
+  --glass-strong: rgba(44, 44, 48, 0.88);
+  --glass-edge: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  --glass-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35), 0 16px 36px -10px rgba(0, 0, 0, 0.6);
+  --glass-dark: rgba(48, 48, 54, 0.92);
+
+  --sh-card: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --sh-float: 0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 6px 16px -2px rgba(0, 0, 0, 0.45), 0 20px 48px -14px rgba(0, 0, 0, 0.65);
+  --sh-dialog: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 24px 70px -16px rgba(0, 0, 0, 0.78), 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+
+  --scrim: rgba(0, 0, 0, 0.56);
+  --drop-scrim: rgba(18, 18, 20, 0.62);
+
+  --on-ink: #141416;
+  --side-card: rgba(255, 255, 255, 0.055);
+  --glass-composer: rgba(38, 38, 42, 0.82);
+  --entry-hover: rgba(255, 255, 255, 0.06);
+  --media-bg: #2e2e33;
+  --skel-fill: #2d2d32;
+  --ob-bg: #222226;
+  --sh-hover: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 8px 24px -12px rgba(0, 0, 0, 0.55);
+  --sh-selected: 0 0 0 1px rgba(255, 255, 255, 0.22), 0 10px 28px -12px rgba(0, 0, 0, 0.65);
+  --logo-edge: rgba(255, 255, 255, 0.16);
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme="dark"] {
+    --glass: #26262a;
+    --glass-main: #1e1e21;
+    --glass-strong: #2c2c30;
+    --glass-composer: #26262a;
+    --glass-dark: #323236;
+  }
+}
+:root[data-theme="dark"] img[data-mono] {
+  filter: invert(1);
 }
 
 * {
@@ -176,10 +252,19 @@ button {
   --aui-info-soft: var(--accent-soft);
   --aui-shadow-popover: var(--glass-edge), var(--glass-shadow);
 }
-/* 深色主按钮：affectUI 默认带一点紫，换成中性近黑（参考里的「完成」「继续」） */
-.ui-button,
-.ui-icon-button,
-.ui-dlg {
+:root[data-theme="dark"] {
+  --aui-overlay: rgba(40, 40, 44, 0.84);
+  --aui-border: rgba(255, 255, 255, 0.11);
+  --aui-border-strong: rgba(255, 255, 255, 0.2);
+  --aui-focus: rgba(10, 132, 255, 0.65);
+  --aui-primary: #f0f0f2;
+  --aui-on-primary: #141416;
+  --aui-warning-soft: rgba(255, 159, 10, 0.16);
+}
+/* 深色主按钮：affectUI 默认带一点紫，换成中性近黑（参考里的「完成」「继续」）；深色外观下走 affectUI 反色亮胶囊 */
+:root:not([data-theme="dark"]) .ui-button,
+:root:not([data-theme="dark"]) .ui-icon-button,
+:root:not([data-theme="dark"]) .ui-dlg {
   --ui-btn-dark-top: #2c2c2e;
   --ui-btn-dark-bottom: #121213;
   --ui-btn-dark-hover-top: #38383a;
@@ -189,8 +274,6 @@ button {
   --ui-btn-edge-bottom: #0a0a0a;
   --ui-btn-ring: #0d0d0d;
   --ui-btn-fill: #ededed;
-  --ui-btn-ease: var(--ease-out-quint);
-  --ui-icb-ease: var(--ease-out-quint);
   --ui-dlg-dark-top: #2c2c2e;
   --ui-dlg-dark-bottom: #121213;
   --ui-dlg-dark-hover-top: #38383a;
@@ -198,8 +281,23 @@ button {
   --ui-dlg-edge-top: #4a4a4d;
   --ui-dlg-edge-bottom: #0a0a0a;
   --ui-dlg-ring: #0d0d0d;
-  --ui-dlg-scrim: var(--scrim);
   --ui-dlg-wash: #ededed;
+}
+.ui-button,
+.ui-icon-button,
+.ui-dlg {
+  --ui-btn-ease: var(--ease-out-quint);
+  --ui-icb-ease: var(--ease-out-quint);
+  --ui-dlg-scrim: var(--scrim);
+}
+:root[data-theme="dark"] .ui-button,
+:root[data-theme="dark"] .ui-icon-button,
+:root[data-theme="dark"] .ui-dlg {
+  --ui-btn-surface: var(--card);
+  --ui-btn-surface-hover: #2f2f34;
+  --ui-dlg-surface: var(--card);
+  --ui-dlg-tray: var(--well);
+  --ui-dlg-shadow: var(--sh-dialog);
 }
 .ui-button.cp-pill {
   --radius: 999px;
@@ -212,6 +310,10 @@ button {
   --ui-sel-ease: var(--ease-out-quint);
   --ui-sel-menu: rgba(255, 255, 255, 0.78);
 }
+:root[data-theme="dark"] .ui-sel {
+  --ui-sel-menu: rgba(40, 40, 44, 0.86);
+  --ui-sel-shadow-menu: var(--glass-edge), var(--glass-shadow);
+}
 .ui-tf,
 .ui-text-field {
   --ui-tf-ease: var(--ease-out-quint);
@@ -223,6 +325,10 @@ button {
 /* 分段控件的轨道用 iOS 的半透明填充，放在玻璃顶栏上也自然 */
 .ui-seg {
   --ui-seg-tray: rgba(118, 118, 128, 0.12);
+}
+:root[data-theme="dark"] .ui-seg {
+  --ui-seg-tray: rgba(255, 255, 255, 0.08);
+  --ui-seg-pill: #323237;
 }
 /* 菜单、下拉列表、右键菜单、小弹层：磨砂玻璃（affectUI 这几个面板的底色是半透明白，不加模糊底下的字会透出来；不给 backdrop-filter 做动画） */
 .ui-dm__panel,
@@ -258,6 +364,9 @@ button {
   --ui-shm-text-glow: #d9d9d9;
   animation-name: cp-wait-sweep;
   animation-duration: 2.7s;
+}
+:root[data-theme="dark"] .ui-shm-text.cp-wait {
+  --ui-shm-text-glow: #5a5a63;
 }
 @keyframes cp-wait-sweep {
   0% {
@@ -461,8 +570,8 @@ button {
   margin: 8px 0 2px;
   padding: 3px 0;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.52);
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  background: var(--side-card);
+  box-shadow: 0 0 0 0.5px var(--line);
 }
 .cp-side-update .cp-side-row {
   padding: 0 9px 0 10px;
@@ -505,7 +614,7 @@ button {
   margin: 8px 8px 8px 0;
   background: var(--main);
   border-radius: 12px;
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.03);
+  box-shadow: 0 0 0 0.5px var(--line), 0 1px 2px rgba(0, 0, 0, 0.03);
   display: grid;
   grid-template-columns: minmax(0, 1fr) 356px;
   min-height: 0;
@@ -579,7 +688,7 @@ button {
   background: var(--glass-strong);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  box-shadow: var(--glass-edge), 0 0 0 0.5px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.05);
+  box-shadow: var(--glass-edge), 0 0 0 0.5px var(--line), 0 1px 3px rgba(0, 0, 0, 0.05);
   transition: transform var(--t-press) var(--ease-out-quad), background-color var(--t-hover) ease;
 }
 .cp-round:active {
@@ -587,7 +696,7 @@ button {
 }
 @media (hover: hover) and (pointer: fine) {
   .cp-round:hover {
-    background: #ffffff;
+    background: var(--card);
     color: var(--ink);
   }
 }
@@ -610,14 +719,14 @@ button {
 .cp-composer {
   border-radius: var(--r-2xl);
   padding: 13px 12px 10px 16px;
-  background: rgba(255, 255, 255, 0.74);
+  background: var(--glass-composer);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  box-shadow: var(--glass-edge), 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 4px 10px rgba(0, 0, 0, 0.04), 0 18px 40px -14px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--glass-edge), 0 0 0 0.5px var(--line-2), 0 4px 10px rgba(0, 0, 0, 0.04), 0 18px 40px -14px rgba(0, 0, 0, 0.22);
   transition: box-shadow var(--t-hover) ease;
 }
 .cp-composer:focus-within {
-  box-shadow: var(--glass-edge), 0 0 0 1px rgba(0, 122, 255, 0.5), 0 0 0 4px rgba(0, 122, 255, 0.12), 0 18px 40px -14px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--glass-edge), 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 0 4px var(--accent-soft), 0 18px 40px -14px rgba(0, 0, 0, 0.22);
 }
 .cp-composer input {
   width: 100%;
@@ -717,12 +826,17 @@ button {
   border: 0;
   display: grid;
   place-items: center;
-  color: #fff;
+  color: var(--on-ink);
   background: var(--ink);
   transition: transform var(--t-press) var(--ease-out-quad), background-color var(--t-hover) ease;
 }
 .cp-send:disabled {
   background: #d4d4d4;
+  color: #fff;
+}
+:root[data-theme="dark"] .cp-send:disabled {
+  background: #3a3a40;
+  color: var(--ink-4);
 }
 .cp-send:active:not(:disabled) {
   transform: scale(0.95);
@@ -748,8 +862,8 @@ button {
   border-radius: 8px;
   display: grid;
   place-items: center;
-  background: #fff;
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1);
+  background: var(--card);
+  box-shadow: 0 0 0 0.5px var(--line-2);
   color: var(--ink-3);
   flex: none;
 }
@@ -798,14 +912,14 @@ button {
 }
 /* 选中是高频操作：即时，不过渡；只加一圈淡灰和一点投影 */
 .cp-job[aria-selected="true"] {
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--sh-selected);
 }
 .cp-thumb {
   width: 120px;
   height: 68px;
   border-radius: 8px;
   overflow: hidden;
-  background: #e6e6e6;
+  background: var(--media-bg);
   position: relative;
   align-self: start;
 }
@@ -859,6 +973,10 @@ button {
   opacity: 0.28;
   filter: grayscale(1);
 }
+:root[data-theme="dark"] .cp-thumb.is-empty img,
+:root[data-theme="dark"] .cp-preview.is-empty img {
+  filter: grayscale(1) invert(1);
+}
 .cp-job-body {
   min-width: 0;
   display: flex;
@@ -910,7 +1028,7 @@ button {
   position: relative;
   height: 4px;
   border-radius: 99px;
-  background: rgba(0, 0, 0, 0.07);
+  background: var(--line);
   overflow: hidden;
 }
 .cp-progress > i {
@@ -1084,7 +1202,7 @@ button {
 }
 @media (hover: hover) and (pointer: fine) {
   .cp-entry:hover {
-    background: rgba(255, 255, 255, 0.7);
+    background: var(--entry-hover);
   }
 }
 .cp-entry img {
@@ -1129,7 +1247,7 @@ button {
   border-radius: var(--r-md);
   overflow: hidden;
   position: relative;
-  background: #e6e6e6;
+  background: var(--media-bg);
 }
 .cp-preview img {
   width: 100%;
@@ -1248,6 +1366,10 @@ button {
   box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 3px 8px -3px rgba(0, 0, 0, 0.25);
   position: relative;
   margin-left: 4px;
+}
+:root[data-theme="dark"] .cp-file {
+  background: linear-gradient(180deg, #3a3a40, #2b2b30);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 3px 8px -3px rgba(0, 0, 0, 0.5);
 }
 .cp-file::after {
   content: attr(data-ext);
@@ -1428,8 +1550,8 @@ button {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.22);
-  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  background: var(--card);
 }
 .cp-qrow[aria-checked="true"] .radio {
   background: #fff;
@@ -1494,7 +1616,7 @@ button {
   padding: 0 12px 0 10px;
   border: 0;
   border-radius: 99px;
-  background: rgba(0, 0, 0, 0.045);
+  background: var(--hover);
   color: var(--ink-2);
   font-size: 12.5px;
   transition: background-color var(--t-hover) ease, transform var(--t-press) var(--ease-out-quad);
@@ -1509,7 +1631,7 @@ button {
 }
 @media (hover: hover) and (pointer: fine) {
   .cp-try:hover {
-    background: rgba(0, 0, 0, 0.07);
+    background: var(--select);
   }
 }
 .cp-empty .foot {
@@ -1527,8 +1649,8 @@ button {
   height: 680px;
   translate: -26% -50%;
   border-radius: 12px;
-  background: #f6f6f6;
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.22), 0 40px 100px -24px rgba(0, 0, 0, 0.42), 0 10px 30px -12px rgba(0, 0, 0, 0.2);
+  background: var(--main);
+  box-shadow: var(--sh-dialog);
   overflow: hidden;
   display: grid;
   grid-template-rows: auto 1fr;
@@ -1556,8 +1678,8 @@ button {
   position: relative;
   margin: 0 8px 8px;
   border-radius: 10px;
-  background: #fff;
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  background: var(--card);
+  box-shadow: 0 0 0 0.5px var(--line);
   overflow: hidden;
 }
 /* 工具条浮在网页上：毛玻璃 */
@@ -1580,7 +1702,7 @@ button {
   height: 28px;
   padding: 0 10px;
   border-radius: 99px;
-  background: rgba(0, 0, 0, 0.05);
+  background: var(--hover);
   font: 500 12.5px/1 var(--mono);
   color: var(--ink);
   flex: none;
@@ -1607,33 +1729,33 @@ button {
   inset: 0;
   display: grid;
   place-items: center;
-  background: #fafafa;
+  background: var(--main);
 }
 .cp-webview .ph {
   width: 340px;
   padding: 30px 28px 26px;
   border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  background: var(--card);
+  box-shadow: var(--sh-card);
   text-align: center;
 }
 .cp-webview .ph .bar {
   height: 36px;
   border-radius: 8px;
-  background: #f0f0f0;
+  background: var(--well);
   margin-top: 10px;
 }
 .cp-webview .ph .bar.btn {
   width: 42%;
   margin: 18px auto 0;
   border-radius: 99px;
-  background: #e4e4e4;
+  background: var(--line-2);
 }
 .cp-webview .ph .circle {
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: #ececec;
+  background: var(--well);
   margin: 0 auto 14px;
 }
 .cp-webview .tag {
@@ -1657,7 +1779,7 @@ button {
   font-size: 12px;
   color: var(--ink-3);
   border-top: 0.5px solid var(--line);
-  background: rgba(250, 250, 250, 0.9);
+  background: var(--glass-main);
 }
 .cp-loginfoot svg {
   flex: none;
@@ -1675,7 +1797,7 @@ button {
 .cp-ob {
   width: 560px;
   border-radius: var(--r-2xl);
-  background: #f9f9f9;
+  background: var(--ob-bg);
   box-shadow: var(--sh-dialog);
   overflow: hidden;
   position: relative;
@@ -1706,10 +1828,10 @@ button {
   border-radius: 99px;
   font-size: 12.5px;
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.62);
+  background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  box-shadow: var(--glass-edge), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--glass-edge), 0 0 0 0.5px var(--line);
 }
 .cp-ob-scene {
   position: absolute;
@@ -1749,7 +1871,7 @@ button {
   width: 40px;
   height: 40px;
   border-radius: 11px;
-  background: #efefef;
+  background: var(--well);
   display: grid;
   place-items: center;
   color: var(--ink);
@@ -1786,12 +1908,12 @@ button {
   width: 6px;
   height: 6px;
   border-radius: 99px;
-  background: #d3d3d3;
+  background: var(--line-2);
   transition: width 150ms var(--ease-out-quint), background-color 150ms ease;
 }
 .cp-dots i[data-on] {
   width: 18px;
-  background: #4a4a4a;
+  background: var(--ink-2);
 }
 @media (prefers-reduced-motion: reduce) {
   .cp-dots i {
@@ -1802,10 +1924,10 @@ button {
 .cp-frag {
   position: absolute;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--glass);
   -webkit-backdrop-filter: blur(20px) saturate(1.7);
   backdrop-filter: blur(20px) saturate(1.7);
-  box-shadow: var(--glass-edge), 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 14px 34px -12px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--glass-edge), 0 0 0 0.5px var(--line), 0 14px 34px -12px rgba(0, 0, 0, 0.35);
   color: var(--ink);
   font-size: 12.5px;
 }
@@ -1839,7 +1961,7 @@ button {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 8px 22px -14px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--sh-hover);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--t-hover) ease;
@@ -1853,10 +1975,10 @@ button {
   transform: scale(0.98);
 }
 .cp-tile[aria-selected="true"] {
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--sh-selected);
 }
 .cp-tile:focus-visible {
-  outline: 2px solid rgba(0, 122, 255, 0.55);
+  outline: 2px solid var(--aui-focus);
   outline-offset: 2px;
 }
 .cp-tile-media {
@@ -1864,7 +1986,7 @@ button {
   aspect-ratio: 16 / 10;
   border-radius: 9px;
   overflow: hidden;
-  background: #e6e6e6;
+  background: var(--media-bg);
 }
 .cp-tile-media img {
   width: 100%;
@@ -1915,7 +2037,7 @@ button {
   display: grid;
   place-items: center;
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-edge), 0 4px 14px -4px rgba(0, 0, 0, 0.35);
@@ -2071,8 +2193,8 @@ button {
   height: 30px;
   padding: 7px;
   border-radius: 8px;
-  background: #fff;
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1);
+  background: var(--card);
+  box-shadow: 0 0 0 0.5px var(--line-2);
   object-fit: contain;
   opacity: 1;
   flex: none;
@@ -2330,7 +2452,7 @@ button {
 }
 @media (hover: hover) and (pointer: fine) {
   .cp-wc[data-os="win"] .cp-wc-btn:hover {
-    background: rgba(0, 0, 0, 0.06);
+    background: var(--hover);
   }
   .cp-wc[data-os="win"] .cp-wc-btn[data-kind="close"]:hover {
     background: #c42b1c;
@@ -2338,7 +2460,7 @@ button {
   }
 }
 .cp-wc[data-os="win"] .cp-wc-btn:active {
-  background: rgba(0, 0, 0, 0.035);
+  background: var(--select);
   color: var(--ink-2);
 }
 .cp-wc[data-os="win"] .cp-wc-btn[data-kind="close"]:active {
@@ -2354,28 +2476,28 @@ button {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.08);
-  color: rgba(0, 0, 0, 0.8);
+  background: var(--select);
+  color: var(--ink);
 }
 @media (hover: hover) and (pointer: fine) {
   .cp-wc[data-os="linux"] .cp-wc-btn:hover {
-    background: rgba(0, 0, 0, 0.13);
+    background: var(--line-2);
   }
 }
 .cp-wc[data-os="linux"] .cp-wc-btn:active {
-  background: rgba(0, 0, 0, 0.22);
+  background: var(--line-2);
 }
 /* 窗口不在前台：图标变淡（两个系统都这样），Linux 的圆底也淡一点 */
 :root[data-win-inactive] .cp-wc-btn:not(:hover) {
   color: var(--ink-4);
 }
 :root[data-win-inactive] .cp-wc[data-os="linux"] .cp-wc-btn:not(:hover) {
-  background: rgba(0, 0, 0, 0.05);
+  background: var(--hover);
 }
 /* Linux 的无边框窗口系统不画阴影和边，和后面的窗口混在一起：沿窗口边画一圈细线；最大化、贴边时不画。
  * WebKitGTK 的透明窗口性能和兼容性都不稳（NVIDIA、部分合成器），所以不做透明圆角，用方角 */
 :root[data-os="linux"]:not([data-win-max]) .cp-window {
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+  box-shadow: inset 0 0 0 1px var(--line-2);
 }
 /* Linux 的玻璃：WebKitGTK 只在开了硬件合成时才画 backdrop-filter（虚拟机、部分显卡驱动下 WebKit 关掉合成，模糊整个不画），
  * 这时只剩半透明的底，下面的字会透上来。底色调实一些：画得出模糊时差别不大，画不出时也看得清（和「减少透明度」的做法同一个方向） */
@@ -2384,11 +2506,21 @@ button {
   --glass-main: rgba(247, 247, 247, 0.9);
   --glass-strong: rgba(255, 255, 255, 0.92);
 }
+:root[data-os="linux"][data-theme="dark"] {
+  --glass: rgba(38, 38, 42, 0.9);
+  --glass-main: rgba(30, 30, 33, 0.92);
+  --glass-strong: rgba(44, 44, 48, 0.95);
+}
 @media (prefers-reduced-transparency: reduce) {
   :root[data-os="linux"] {
     --glass: #ffffff;
     --glass-main: #f7f7f7;
     --glass-strong: #ffffff;
+  }
+  :root[data-os="linux"][data-theme="dark"] {
+    --glass: #26262a;
+    --glass-main: #1e1e21;
+    --glass-strong: #2c2c30;
   }
 }
 @keyframes cp-fade-in {
@@ -2526,7 +2658,7 @@ button {
   width: 44px;
   height: 25px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.06);
+  background: var(--line);
 }
 
 /* 空页面上的剪贴板提示：浮在面板底部，不挤动居中的内容 */
@@ -2621,7 +2753,7 @@ button {
 .cp-legend span::before {
   height: 7px;
   border-radius: 2px;
-  background: rgba(0, 0, 0, 0.08);
+  background: var(--line);
 }
 .cp-segs i[data-s="1"],
 .cp-legend [data-s="1"]::before {
@@ -2907,7 +3039,7 @@ button {
   z-index: 60;
   display: grid;
   place-items: center;
-  background: rgba(247, 247, 247, 0.55);
+  background: var(--drop-scrim);
   pointer-events: none;
   animation: cp-drop-in 150ms var(--ease-out-quint);
   transition: opacity 120ms var(--ease-out-quint);

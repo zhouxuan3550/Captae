@@ -10,6 +10,7 @@ import "./theme.css";
 import { loadAndSetLang, parseLang, setCatalogs } from "./i18n";
 import { invoke, setupMock } from "./lib/bridge";
 import { boot, useApp } from "./lib/store";
+import { applyTheme, initTheme } from "./lib/theme";
 import type { LoginBarState } from "./lib/types";
 import { openDialog, type DialogName } from "./shell/actions";
 import { LoginBar } from "./shell/LoginBar";
@@ -18,13 +19,15 @@ import { Window } from "./shell/Window";
 setCatalogs(import.meta.glob("./i18n/locales/*/*.json", { import: "default" }));
 
 async function start() {
+  initTheme();
   const mocked = await setupMock().catch((e) => {
     console.error(e);
     return false;
   });
   if (location.hash.startsWith("#/login-bar")) {
-    // 工具条和主界面用同一种语言：状态里带着（后端那边的当前语言）
+    // 工具条和主界面用同一种语言和外观：状态里带着（后端那边的当前设置）
     const st = await invoke<LoginBarState | null>("login_bar_state").catch(() => null);
+    if (st?.theme !== undefined) applyTheme(st.theme);
     await loadAndSetLang(parseLang(st?.lang) ?? parseLang(navigator.language) ?? "en").catch((e) => console.error(e));
     createRoot(document.getElementById("root")!).render(
       <StrictMode>

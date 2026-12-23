@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { t, tAny, tx } from "@/i18n";
 import { invoke } from "@/lib/bridge";
+import { applyTheme } from "@/lib/theme";
 import type { LoginBarState } from "@/lib/types";
 import { Icon } from "@/parts";
 import "./login-bar.css";
@@ -48,11 +49,15 @@ export function LoginBar() {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     window.captaeLoginBar = (x) => {
+      if (x?.theme !== undefined) applyTheme(x.theme);
       setS(x);
       setBusy(false);
     };
     invoke<LoginBarState | null>("login_bar_state")
-      .then((x) => x && setS(x))
+      .then((x) => {
+        if (x?.theme !== undefined) applyTheme(x.theme);
+        if (x) setS(x);
+      })
       .catch(() => undefined);
     return () => {
       delete window.captaeLoginBar;

@@ -5,20 +5,29 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "@/theme.css";
 import { loadAndSetLang, parseLang, setCatalogs } from "@/i18n";
+import { applyTheme } from "@/lib/theme";
 import { inExtension, send, setup } from "./bridge";
 import { Popup } from "./Popup";
+
+// 先按系统主题上色，连上后台后若桌面端显式设了浅色/深色再切过来，不闪白
+applyTheme(null, false);
 
 // 只打进插件用得到的两个分册
 setCatalogs(import.meta.glob("../i18n/locales/*/{common,popup}.json", { import: "default" }));
 
-async function pickLang() {
-  // 演示构建：&lang=en 之类，默认中文
-  const code = inExtension ? await send<string>({ t: "lang" }).catch(() => null) : new URLSearchParams(location.search).get("lang") || "zh-CN";
+async function pickPrefs() {
+  // 演示构建：&lang=en&theme=dark 之类
+  const qs = new URLSearchParams(location.search);
+  const [code, theme] = await Promise.all([
+    inExtension ? send<string>({ t: "lang" }).catch(() => null) : Promise.resolve(qs.get("lang") || "zh-CN"),
+    inExtension ? send<string>({ t: "theme" }).catch(() => null) : Promise.resolve(qs.get("theme")),
+  ]);
+  applyTheme(theme, false);
   await loadAndSetLang(parseLang(code) ?? parseLang(navigator.language) ?? "en");
 }
 
 setup()
-  .then(pickLang)
+  .then(pickPrefs)
   .catch((e) => console.error(e))
   .finally(() =>
     createRoot(document.getElementById("root")!).render(

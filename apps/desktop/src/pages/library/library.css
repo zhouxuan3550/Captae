@@ -65,12 +65,12 @@
 }
 .lib-multi[aria-pressed="true"] {
   background: var(--ink);
-  color: #fff;
+  color: var(--on-ink);
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-multi[aria-pressed="true"]:hover {
-    background: #2c2c2e;
-    color: #fff;
+    background: color-mix(in srgb, var(--ink) 88%, var(--card));
+    color: var(--on-ink);
   }
 }
 /* 再窄：藏起数量（侧栏收起时顶栏左边还要给红绿灯让出 116px，所以早一点藏） */
@@ -195,7 +195,7 @@
   }
 }
 .lib-tile[data-picked] {
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--sh-selected);
 }
 /* 键盘选上的（空格、⌘A、Shift+方向键）：勾和底色直接到位，不做动画（配方 1.10：键盘触发的动作不动画） */
 .lib-grid[data-kbd] .lib-pick[data-on],
@@ -271,7 +271,7 @@
   --ui-skl-delay: 300ms;
 }
 .lib-skel .ui-skl {
-  --ui-skl-fill: #ececec;
+  --ui-skl-fill: var(--skel-fill);
   --ui-skl-ease: linear;
   --ui-skl-speed: 1.8s;
 }
@@ -324,7 +324,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-play:hover {
-    background: rgba(255, 255, 255, 0.9);
+    background: var(--glass-strong);
   }
 }
 .lib-play:focus-visible {
@@ -463,7 +463,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-tag .x:hover {
-    background: rgba(0, 0, 0, 0.08);
+    background: var(--select);
     color: var(--ink);
   }
 }
@@ -550,7 +550,7 @@
   width: 44px;
   height: 3px;
   border-radius: 99px;
-  background: rgba(0, 0, 0, 0.1);
+  background: var(--line-2);
   overflow: hidden;
   opacity: 0;
 }
@@ -923,7 +923,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-chip:hover {
-    background: #e9e9e9;
+    background: var(--select);
     color: var(--ink);
   }
 }
@@ -933,7 +933,7 @@
 @media (prefers-reduced-motion: reduce) {
   .lib-chip:active {
     transform: none;
-    background: #e4e4e4;
+    background: var(--line-2);
   }
 }
 .lib-chip:focus-visible {
@@ -960,7 +960,7 @@
   padding: 4px 4px 4px 8px;
   border-radius: 8px;
   background: var(--card);
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--sh-card);
   font-size: 13px;
 }
 .lib-cat .k {
@@ -972,7 +972,7 @@
   height: 27px;
   border-radius: 4px;
   overflow: hidden;
-  background: #e6e6e6;
+  background: var(--media-bg);
 }
 .lib-cat .th img {
   width: 100%;

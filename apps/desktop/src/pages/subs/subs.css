@@ -77,7 +77,7 @@
   box-shadow: var(--sh-card);
 }
 .sb-sub[data-only] {
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--sh-selected);
 }
 .sb-sub-h {
   display: grid;

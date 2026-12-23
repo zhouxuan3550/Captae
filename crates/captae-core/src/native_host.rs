@@ -1111,7 +1111,7 @@ impl Host {
                 // 界面语言：langSet 是设置里写的（空 = 跟随系统），lang 是实际用的。插件在 Captae 里选了语言时跟着它，跟随系统时用浏览器的界面语言
                 let lang = crate::i18n::apply(&s.language);
                 // appVersion：正在运行的 Captae 的版本（没开时为空）。插件比它旧时从文件夹重新加载自己（background.js 的 followApp）
-                Ok(json!({"app": c.is_some(), "version": env!("CARGO_PKG_VERSION"), "appVersion": app_version, "clipboard": s.clipboard, "lang": lang.code(), "langSet": s.language}))
+                Ok(json!({"app": c.is_some(), "version": env!("CARGO_PKG_VERSION"), "appVersion": app_version, "clipboard": s.clipboard, "lang": lang.code(), "langSet": s.language, "theme": s.theme}))
             }
             "sniffed" => {
                 let item: crate::sniff::Sniffed = serde_json::from_value(m["item"].clone())?;

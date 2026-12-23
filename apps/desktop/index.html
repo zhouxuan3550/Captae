@@ -4,6 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Captae</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("captae3:theme");
+          var d = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+          var r = d ? "dark" : "light";
+          document.documentElement.dataset.theme = r;
+          document.documentElement.style.colorScheme = r;
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

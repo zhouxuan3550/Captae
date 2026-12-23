@@ -79,6 +79,36 @@ fn boot(app: State<App>) -> R<Value> {
     }))
 }
 
+/// 设置里的 `theme`（空或 system = 跟随系统，light = 浅色，dark = 深色）→ Tauri 窗口主题
+pub(crate) fn parse_theme(s: &str) -> Option<tauri::Theme> {
+    match s {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+/// 主窗口底色：和 theme.css 里的 --side 一致，避免启动或切换深色模式时闪白
+pub(crate) fn side_bg(dark: bool) -> tauri::window::Color {
+    if dark { tauri::window::Color(22, 22, 24, 255) } else { tauri::window::Color(235, 235, 235, 255) }
+}
+
+/// 按设置同步主窗口和登录窗口的系统主题（标题栏、红绿灯、原生滚动条、窗口底色）
+pub(crate) fn apply_window_theme(handle: &tauri::AppHandle, theme: &str) {
+    let want = parse_theme(theme);
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.set_theme(want);
+        let dark = match want {
+            Some(tauri::Theme::Dark) => true,
+            Some(tauri::Theme::Light) => false,
+            None => matches!(w.theme(), Ok(tauri::Theme::Dark)),
+            _ => false,
+        };
+        let _ = w.set_background_color(Some(side_bg(dark)));
+    }
+    login::apply_theme(handle, theme);
+}
+
 /// 只传改动的字段：`{"concurrency": 4}`。返回合并后的完整设置。
 #[tauri::command]
 fn set_settings(handle: tauri::AppHandle, app: State<App>, patch: Value) -> R<Settings> {
@@ -88,8 +118,9 @@ fn set_settings(handle: tauri::AppHandle, app: State<App>, patch: Value) -> R<Se
     if patch.get("language").is_some() {
         menu::apply(&handle);
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = handle;
+    if patch.get("theme").is_some() {
+        apply_window_theme(&handle, &s.theme);
+    }
     Ok(s)
 }
 
@@ -570,6 +601,8 @@ fn main() {
             let paths = data_paths()?;
             let sidecar = std::env::current_exe().ok().and_then(|p| captae_core::tools::sidecar_dir_of(&p));
             let core = tauri::async_runtime::block_on(Core::open(Options { paths: paths.clone(), sidecar_dir: sidecar, restore: true }))?;
+            // 尽早按设置同步系统窗口主题和底色，减少冷启动闪白
+            apply_window_theme(app.handle(), &core.settings().theme);
             let _ = core.lib.interrupt_running_calls();
             // 页面能用 asset 协议读的地方：缩略图和保存位置，素材所在的文件夹用到时再放行（asset_scope.rs）
             asset_scope::init(app.handle(), &core);
@@ -745,6 +778,14 @@ fn main() {
             #[cfg(not(windows))]
             if let tauri::WindowEvent::Focused(f) = ev {
                 clip_ask::focus_changed(w.app_handle(), w.label(), *f);
+            }
+            if let tauri::WindowEvent::ThemeChanged(t) = ev {
+                if w.label() == "main" {
+                    let follow = w.app_handle().try_state::<App>().is_none_or(|a| parse_theme(&a.core.settings().theme).is_none());
+                    if follow {
+                        let _ = w.set_background_color(Some(side_bg(*t == tauri::Theme::Dark)));
+                    }
+                }
             }
             if w.label() == login::WINDOW {
                 login::on_window_event(w, ev);

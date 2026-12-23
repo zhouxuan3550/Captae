@@ -6,6 +6,7 @@ import { Add01Icon, Logout01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { TextField } from "@/components/ui/text-field";
@@ -16,6 +17,7 @@ import { bare, dayLabel, etaText, home, whenLabel } from "@/lib/format";
 import { notify } from "@/lib/notify";
 import { blockedText, checkUpdate, downloadUpdate, openRelease, requestRestart } from "@/lib/appUpdate";
 import { effectiveLang, getSystemLang, loadDeps, onEvent, setSettings, useApp } from "@/lib/store";
+import { parseTheme, type ThemePref } from "@/lib/theme";
 import { notesOf, upcomingNotes } from "@/lib/releaseNotes";
 import type { AppUpdateStatus, EngineReport, EngineStatus, LoginSite, ProxyStatus, Settings } from "@/lib/types";
 import { installWhisper, modelInfo, useWhisper, WHISPER_MODELS } from "@/lib/whisper";
@@ -62,6 +64,7 @@ function Body({ s, open }: { s: Settings; open: boolean }) {
       <h3 className="cp-set-h">{t("通用")}</h3>
       <div className="cp-group">
         <Language s={s} />
+        <Appearance s={s} />
       </div>
 
       <h3 className="cp-set-h">{t("下载§设置里的一组")}</h3>
@@ -215,6 +218,26 @@ function Language({ s }: { s: Settings }) {
           options={options}
         />
       </div>
+    </Row>
+  );
+}
+
+/** 界面外观：跟随系统（设置里存空）、浅色、深色 */
+function Appearance({ s }: { s: Settings }) {
+  const value = parseTheme(s.theme);
+  return (
+    <Row title={t("外观")} sub={t("界面和浏览器插件面板的浅色或深色外观")}>
+      <SegmentedControl<ThemePref>
+        size="sm"
+        aria-label={t("外观")}
+        value={value}
+        onChange={(v) => setSettings({ theme: v === "system" ? "" : v })}
+        options={[
+          { value: "system", label: t("跟随系统§外观") },
+          { value: "light", label: t("浅色") },
+          { value: "dark", label: t("深色") },
+        ]}
+      />
     </Row>
   );
 }

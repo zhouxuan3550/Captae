@@ -113,6 +113,7 @@ const SETTINGS: Settings = {
   proxyMode: "system",
   proxyUrl: "",
   cookiesFromBrowser: "",
+  theme: q.get("theme") || "",
 };
 
 /* ---------------- 登录（第二阶段，命令和字段照 src-tauri/src/login.rs） ---------------- */
@@ -1029,7 +1030,7 @@ export function createMock() {
       if (row) Object.assign(row, { state: "out", at: null, note: row.gain });
       return { site, removed: 7 };
     },
-    login_bar_state: () => ({ ...demoBar(), lang: q.get("lang") || "zh-CN" }),
+    login_bar_state: () => ({ ...demoBar(), lang: q.get("lang") || "zh-CN", theme: q.get("theme") || "" }),
     login_done: () => undefined,
     login_cancel: () => undefined,
     login_browser: () => undefined,

@@ -5,6 +5,7 @@ import { loadLang, parseLang, setLang, loadAndSetLang, t, type Lang } from "@/i1
 import { errText, invoke, listenEvents } from "./bridge";
 import type { AddRequest, AppUpdateStatus, Boot, CallRecord, CaptaeEvent, Category, DepStatus, Job, McpClient, Preset, Settings, Sniffed, TaskStatus } from "./types";
 import { notify } from "./notify";
+import { applyTheme } from "./theme";
 
 export type AppState = {
   /** 外部工具（yt-dlp、ffmpeg、aria2、语音识别……）装没装、什么版本；null = 还没查 */
@@ -128,6 +129,7 @@ function handle(ev: CaptaeEvent) {
     case "settings":
       setState({ settings: ev.settings });
       switchLang(effectiveLang(ev.settings));
+      applyTheme(ev.settings.theme);
       break;
     case "sniffed":
       setState((s) => ({ sniffed: [ev.item, ...s.sniffed.filter((x) => x.url !== ev.item.url)].slice(0, 50) }));
@@ -210,6 +212,7 @@ export async function boot() {
   listenEvents(handle);
   try {
     const b = await invoke<Boot>("boot");
+    applyTheme(b.settings.theme);
     systemLang = parseLang(b.systemLang);
     // 先把词表加载好再画第一屏，不先闪一下中文
     const l = parseLang(b.lang) ?? effectiveLang(b.settings);
@@ -275,6 +278,7 @@ export function loadDeps(): Promise<void> {
 export function setSettings(patch: Partial<Settings>): Promise<void> {
   if (state.settings) setState({ settings: { ...state.settings, ...patch } as Settings }, true);
   if (patch.language !== undefined) switchLang(effectiveLang(state.settings));
+  if (patch.theme !== undefined) applyTheme(patch.theme);
   return invoke<Settings>("set_settings", { patch })
     .then((s) => setState({ settings: s }, true))
     .catch((e) => void notify(t("设置没有保存"), errText(e)));
