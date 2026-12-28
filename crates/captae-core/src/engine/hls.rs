@@ -14,7 +14,7 @@ use crate::model::{SegState, Variant};
 use crate::tr;
 use crate::tools::Tool;
 use crate::util::{clock, mb};
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, inout::InOutBuf, BlockDecryptMut, KeyIvInit};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,88 @@ pub fn parallel(threads: u32) -> usize {
     (threads as usize).clamp(2, 16)
 }
 pub const MAX_TRIES: u8 = 3;
+
+// 远端给的列表和正文的上限（2026-10 安全扫描 F6：一份几 MB 的列表、一个发不完的回应能把内存撑爆）
+/// 列表正文最多读多少。实际的列表：10 小时、2 秒一段、每段带 1 KB 签名的地址，约 18 MB
+pub const MAX_PLAYLIST: usize = 32 << 20;
+/// 一条地址（分段、密钥、初始化分片，拼成完整地址以后）最多多长。带签名的地址实际 1–3 KB
+pub const MAX_URI: usize = 8192;
+/// 一份分段列表最多多少段（1 秒一段也有 27 小时）
+pub const MAX_SEGMENTS: usize = 100_000;
+/// 一份分段列表里所有地址加起来最多多少字节
+const MAX_URI_TOTAL: usize = 64 << 20;
+/// 主列表最多认多少路清晰度
+const MAX_VARIANTS: usize = 1000;
+/// 一个分段的正文最多多大。边下边解密边写盘，内存里只有几百 KB（2026-12-08 安全扫描 F4：原来整段读进内存再解密一份，
+/// 16 段同时下、每段 500 MB 就是十几 GB）
+const MAX_SEGMENT: usize = 512 << 20;
+/// 密钥（AES-128 是 16 字节）、初始化分片的正文上限
+const MAX_KEY: usize = 4096;
+const MAX_INIT: usize = 64 << 20;
+
+fn too_big(what: &str, url: &str) -> Failure {
+    Failure::new(ErrorCode::NoMedia, tr!("这个 M3U8 列表大得不正常，Captae 不读"), format!("{what}: {url}")).with_reason("playlist_too_big")
+}
+
+/// 读正文，超过 `limit` 就停下报错（不把一个发不完的回应整个读进内存）
+async fn read_limited(resp: reqwest::Response, limit: usize, url: &str) -> Result<Vec<u8>> {
+    use futures_util::StreamExt;
+    if resp.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(too_big("body over limit", url).into());
+    }
+    let mut out = Vec::new();
+    let mut s = resp.bytes_stream();
+    while let Some(c) = s.next().await {
+        let c = c.map_err(|e| errors::from_reqwest(&e, url))?;
+        if out.len() + c.len() > limit {
+            return Err(too_big("body over limit", url).into());
+        }
+        out.extend_from_slice(&c);
+    }
+    Ok(out)
+}
+
+/// 读正文的前 `n` 字节，多的不要（不报错）
+async fn read_up_to(resp: reqwest::Response, n: usize, url: &str) -> Result<Vec<u8>> {
+    use futures_util::StreamExt;
+    let mut out = Vec::new();
+    let mut s = resp.bytes_stream();
+    while out.len() < n {
+        let Some(c) = s.next().await else { break };
+        let c = c.map_err(|e| errors::from_reqwest(&e, url))?;
+        let take = (n - out.len()).min(c.len());
+        out.extend_from_slice(&c[..take]);
+    }
+    Ok(out)
+}
+
+/// 这条分段列表的分片目录：`<数据目录>/work/hls-<链接的 SHA-256 前 32 位>`
+pub fn work_dir(paths: &crate::config::Paths, media_url: &str) -> PathBuf {
+    paths.work.join(format!("hls-{}", crate::util::url_digest(media_url)))
+}
+
+/// 0.5.0 及以前的名字（FNV-1a，可以构造出同名的另一条链接，2026-10 安全扫描 F13、F14）：不再用，碰到就删
+pub(crate) fn legacy_work_dir(paths: &crate::config::Paths, media_url: &str) -> PathBuf {
+    paths.work.join(format!("hls-{}", crate::util::url_key(media_url)))
+}
+
+/// 认领分片目录：里面记着是哪条链接的（`owner.json`）。是自己的（暂停后继续、重开 Captae）留着接着用；
+/// 不是（没有记号、记的是别的链接）整个清空再用，里面的分片不当成自己下好的。
+/// 公开是给端到端测试用的（tests/e2e.rs 要摆出「这条列表下到一半」的样子）
+#[doc(hidden)]
+pub async fn claim_work(work: &Path, media_url: &str, audio_url: Option<&str>) -> Result<()> {
+    let owner = serde_json::json!({"media": media_url, "audio": audio_url}).to_string();
+    let mark = work.join("owner.json");
+    if tokio::fs::read_to_string(&mark).await.ok().as_deref() == Some(owner.as_str()) {
+        return Ok(());
+    }
+    if tokio::fs::try_exists(work).await.unwrap_or(false) {
+        tokio::fs::remove_dir_all(work).await?;
+    }
+    tokio::fs::create_dir_all(work).await?;
+    tokio::fs::write(&mark, owner).await?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Key {
@@ -57,7 +139,8 @@ pub struct Segment {
     pub uri: String,
     pub dur: f64,
     pub seq: u64,
-    pub key: Option<Key>,
+    /// 各段共用一份（一把密钥管很多段；原来每段各存一份，密钥地址很长时内存按段数翻倍）
+    pub key: Option<Arc<Key>>,
     /// (长度, 偏移)
     pub range: Option<(u64, Option<u64>)>,
 }
@@ -116,11 +199,12 @@ pub(crate) fn size_mb(bps: f64, secs: f64) -> f64 {
 
 pub fn parse_master(text: &str, base: &Url) -> Vec<Variant> {
     let mut audio_groups: HashMap<String, String> = HashMap::new();
-    for l in text.lines() {
+    // 太长的行不要（MAX_URI）；清晰度最多认 MAX_VARIANTS 路
+    for l in text.lines().filter(|l| l.len() <= MAX_URI * 2) {
         if let Some(a) = l.strip_prefix("#EXT-X-MEDIA:") {
             let a = attrs(a);
             if a.get("TYPE").map(String::as_str) == Some("AUDIO") {
-                if let (Some(g), Some(u)) = (a.get("GROUP-ID"), a.get("URI")) {
+                if let (Some(g), Some(u)) = (a.get("GROUP-ID"), a.get("URI").filter(|_| audio_groups.len() < MAX_VARIANTS)) {
                     let is_default = a.get("DEFAULT").map(String::as_str) == Some("YES");
                     if is_default || !audio_groups.contains_key(g) {
                         audio_groups.insert(g.clone(), join(base, u));
@@ -136,6 +220,10 @@ pub fn parse_master(text: &str, base: &Url) -> Vec<Variant> {
             pending = Some(attrs(a));
         } else if !l.is_empty() && !l.starts_with('#') {
             if let Some(a) = pending.take() {
+                let uri = join(base, l);
+                if uri.len() > MAX_URI || out.len() >= MAX_VARIANTS {
+                    continue;
+                }
                 let bw: f64 = a.get("AVERAGE-BANDWIDTH").or(a.get("BANDWIDTH")).and_then(|b| b.parse().ok()).unwrap_or(0.0);
                 let res = a.get("RESOLUTION").cloned().unwrap_or_default();
                 // 清晰度按短边叫：竖屏的 1080×1920 是 1080p，不是 1920p
@@ -151,7 +239,7 @@ pub fn parse_master(text: &str, base: &Url) -> Vec<Variant> {
                     b: (bw / 1e6 * 10.0).round() / 10.0,
                     mb: 0.0,
                     bps: bw,
-                    uri: join(base, l),
+                    uri,
                     audio: a.get("AUDIO").and_then(|g| audio_groups.get(g).cloned()),
                 });
             }
@@ -171,11 +259,14 @@ pub fn parse_media(text: &str, base: &Url) -> Result<Media> {
     }
     let mut m = Media::default();
     let mut seq: u64 = 0;
-    let mut key: Option<Key> = None;
+    let mut key: Option<Arc<Key>> = None;
     let mut dur: Option<f64> = None;
     let mut range: Option<(u64, Option<u64>)> = None;
     // BYTERANGE 不写偏移时，接着同一个文件上一段的末尾
     let mut next_off: HashMap<String, u64> = HashMap::new();
+    // 上限（文件开头的 MAX_*）：一条地址多长、多少段、地址加起来多少。过了就整份不要，不悄悄截掉一半
+    let mut uri_total = 0usize;
+    let fits = |u: &str| if u.len() > MAX_URI { Err(too_big("uri over limit", base.as_str())) } else { Ok(()) };
     for l in text.lines().map(str::trim) {
         if let Some(v) = l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
             seq = v.trim().parse().unwrap_or(0);
@@ -192,10 +283,13 @@ pub fn parse_media(text: &str, base: &Url) -> Result<Media> {
                     let b = hex::decode(format!("{h:0>32}")).ok()?;
                     b.try_into().ok()
                 });
-                Some(Key { method, uri: a.get("URI").map(|u| join(base, u)), iv, keyformat: a.get("KEYFORMAT").cloned() })
+                let uri = a.get("URI").map(|u| join(base, u));
+                fits(uri.as_deref().unwrap_or(""))?;
+                Some(Arc::new(Key { method, uri, iv, keyformat: a.get("KEYFORMAT").cloned().filter(|k| k.len() <= MAX_URI) }))
             };
         } else if let Some(v) = l.strip_prefix("#EXT-X-MAP:") {
             let a = attrs(v);
+            fits(&a.get("URI").map(|u| join(base, u)).unwrap_or_default())?;
             m.map = a.get("URI").map(|u| Init {
                 uri: join(base, u),
                 range: a.get("BYTERANGE").and_then(|r| {
@@ -216,6 +310,11 @@ pub fn parse_media(text: &str, base: &Url) -> Result<Media> {
             m.endlist = true;
         } else if !l.is_empty() && !l.starts_with('#') {
             let uri = join(base, l);
+            fits(&uri)?;
+            uri_total += uri.len();
+            if m.segments.len() >= MAX_SEGMENTS || uri_total > MAX_URI_TOTAL {
+                return Err(too_big("too many segments", base.as_str()).into());
+            }
             let range = range.take().map(|(len, off)| {
                 let o = off.unwrap_or_else(|| next_off.get(&uri).copied().unwrap_or(0));
                 next_off.insert(uri.clone(), o + len);
@@ -239,7 +338,7 @@ async fn fetch_text(http: &reqwest::Client, url: &str, headers: &BTreeMap<String
     if !resp.status().is_success() {
         return Err(errors::http_status(resp.status().as_u16(), url).into());
     }
-    Ok(resp.text().await.map_err(|e| errors::from_reqwest(&e, url))?)
+    Ok(String::from_utf8_lossy(&read_limited(resp, MAX_PLAYLIST, url).await?).into_owned())
 }
 
 fn live_failure(url: &str) -> Failure {
@@ -275,6 +374,26 @@ fn drm_failure(url: &str, why: String) -> Failure {
     Failure::new(ErrorCode::Drm, tr!("这个视频受版权保护（DRM），Captae 不能下载"), format!("{why} ({url})"))
 }
 
+/// 网站私有加密、下下来是花的 HLS（GitHub issue #20）：列表里没有 EXT-X-KEY，看列表认不出，只能看地址。是哪一家，不是回 None。
+/// 认法和插件的 `extension/lib/sniff.js` 的 `scrambledHls` 一样（两边用同一组例子，改一边要改另一边）：
+/// 央视网的高清（主机名里有 cntv、cctv 这一段，路径以 `/asp/h5e/`、`/asp/enc/`、`/asp/enc2/` 开头；不加密的是 `/asp/hls/`，只有 270p）。
+/// 画面数据是打乱的，网页播放器自己解开再放；解开等于绕开网站的保护（DESIGN 第 5 节），不做
+pub fn scrambled(url: &str) -> Option<&'static str> {
+    let u = Url::parse(url).ok()?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    let labels: Vec<&str> = host.split('.').collect();
+    // 「cntv.」「cctv.」这一段后面还要有东西（和 sniff.js 的 /(^|\.)(cntv|cctv)\./ 一样）
+    let cctv = labels[..labels.len().saturating_sub(1)].iter().any(|l| *l == "cntv" || *l == "cctv");
+    let enc = u.path().to_ascii_lowercase().strip_prefix("/asp/").and_then(|r| r.split_once('/')).is_some_and(|(seg, _)| seg == "h5e" || seg.strip_prefix("enc").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())));
+    (cctv && enc).then_some("cctv")
+}
+
+fn scrambled_failure(url: &str) -> Option<Failure> {
+    scrambled(url).map(|who| {
+        Failure::new(ErrorCode::Drm, tr!("央视网的高清画面是加密的，下下来会花屏，Captae 不能下载。把节目的网页链接粘进来，可以下画质低一些、能正常播放的版本"), format!("scrambled HLS ({who}): {url}"))
+    })
+}
+
 /// 读一个列表：是主列表就接着读第一路（码率最高的），返回分段列表。给直播判断、试看片段判断用
 pub(crate) async fn media_of(http: &reqwest::Client, url: &str, headers: &BTreeMap<String, String>) -> Result<Media> {
     let jar = Jar::default();
@@ -302,6 +421,10 @@ pub async fn probe(http: &reqwest::Client, url: &str, headers: &BTreeMap<String,
 
 /// 同 `probe`；`record_live` 为真时，正在直播的列表不报错，返回 `live: true`（从现在开始录）
 pub async fn probe_live(http: &reqwest::Client, url: &str, headers: &BTreeMap<String, String>, jar: &Jar, record_live: bool) -> Result<Probe> {
+    // 下下来是花的（央视网的高清，issue #20）：不去读，直接说清楚
+    if let Some(f) = scrambled_failure(url) {
+        return Err(f.into());
+    }
     let base = Url::parse(url)?;
     let text = fetch_text(http, url, headers, jar).await?;
     if !is_master(&text) {
@@ -342,14 +465,34 @@ pub async fn probe_live(http: &reqwest::Client, url: &str, headers: &BTreeMap<St
     Ok(Probe { variants: vars, media_url: None, info: MediaInfo { duration: Some(d), height: h, ..Default::default() }, live: false })
 }
 
-fn decrypt(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Result<Vec<u8>> {
-    let mut buf = data.to_vec();
-    let n = Aes128CbcDec::new(key.into(), iv.into())
-        .decrypt_padded_mut::<Pkcs7>(&mut buf)
-        .map_err(|_| anyhow!(tr!("分片解密失败")))?
-        .len();
-    buf.truncate(n);
-    Ok(buf)
+/// 一块一块地解 AES-128-CBC：来多少解多少，只把最后一个分组留到收尾时去掉填充
+struct Decryptor {
+    dec: Aes128CbcDec,
+    pend: Vec<u8>,
+}
+
+impl Decryptor {
+    fn new(key: &[u8; 16], iv: &[u8; 16]) -> Decryptor {
+        Decryptor { dec: Aes128CbcDec::new(key.into(), iv.into()), pend: vec![] }
+    }
+
+    /// 又来了一块密文，返回能确定不是结尾的那些明文
+    fn push(&mut self, data: &[u8]) -> Vec<u8> {
+        self.pend.extend_from_slice(data);
+        let full = self.pend.len().saturating_sub(1) / 16 * 16;
+        let rest = self.pend.split_off(full);
+        let mut out = std::mem::replace(&mut self.pend, rest);
+        let (blocks, _) = InOutBuf::from(&mut out[..]).into_chunks();
+        self.dec.decrypt_blocks_inout_mut(blocks);
+        out
+    }
+
+    /// 都来齐了：解最后一个分组，去掉填充
+    fn finish(mut self) -> Result<Vec<u8>> {
+        let n = self.dec.decrypt_padded_mut::<Pkcs7>(&mut self.pend).map_err(|_| anyhow!(tr!("分片解密失败")))?.len();
+        self.pend.truncate(n);
+        Ok(self.pend)
+    }
 }
 
 fn seq_iv(seq: u64) -> [u8; 16] {
@@ -360,13 +503,54 @@ fn seq_iv(seq: u64) -> [u8; 16] {
 
 struct Shared {
     keys: Mutex<HashMap<String, [u8; 16]>>,
-    /// 已接收字节数（无锁原子计数，避免多路分片并发读块时竞争 Mutex）
-    bytes: AtomicU64,
+    bytes: Arc<AtomicU64>,
     /// 最后一个一直没下好的分片的原因（错误分类用）
     last_err: Mutex<Option<String>>,
 }
 
-async fn fetch_segment(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap<String, String>, jar: &Jar, sh: &Shared) -> Result<Vec<u8>> {
+/// 下一个分段到 `to`（边下边解密边写），返回写了多少字节。没下好时把写了一半的 `to` 删掉
+async fn fetch_segment(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap<String, String>, jar: &Jar, sh: &Shared, to: &Path) -> Result<u64> {
+    let r = fetch_segment_into(http, seg, headers, jar, sh, to).await;
+    if r.is_err() {
+        let _ = tokio::fs::remove_file(to).await;
+    }
+    r
+}
+
+/// 这一段的密钥（同一把只取一次，几段同时要的等第一段取回来）
+async fn segment_key(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap<String, String>, jar: &Jar, sh: &Shared) -> Result<Option<Decryptor>> {
+    let Some(k) = &seg.key else { return Ok(None) };
+    if k.method != "AES-128" {
+        // 分片的报错最后按文字归类（seg_failure）：中文认「可能是 DRM」，各种语言都认得说法里的 SAMPLE-AES。
+        // DRM 的密钥在读取信息时就拦下了（drm_in），走到这里的很少
+        bail!("{}", tr!("不支持的加密方式 {method}（可能是 DRM 保护的视频）", method = k.method));
+    }
+    let ku = k.uri.clone().ok_or_else(|| anyhow!(tr!("缺少密钥地址")))?;
+    let mut cache = sh.keys.lock().await;
+    let key = match cache.get(&ku) {
+        Some(k) => *k,
+        None => {
+            let mut r = http.get(&ku);
+            for (hk, hv) in headers {
+                r = r.header(hk, hv);
+            }
+            r = jar.apply(r, &ku, headers);
+            let b = tokio::time::timeout(IDLE, async { read_limited(r.send().await?, MAX_KEY, &ku).await }).await.map_err(|_| anyhow!(tr!("连接超时")))??;
+            let arr: [u8; 16] = b.as_slice().try_into().map_err(|_| anyhow!(tr!("密钥长度不对")))?;
+            cache.insert(ku, arr);
+            arr
+        }
+    };
+    Ok(Some(Decryptor::new(&key, &k.iv.unwrap_or_else(|| seq_iv(seg.seq)))))
+}
+
+/// 只限制「连上并拿到响应头」和「两次收到数据的间隔」，不限制整段下载的总时长：
+/// 大分片在多路并发、网速一般时要下很久，总超时会把正常下载当成失败反复重试。
+const IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn fetch_segment_into(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap<String, String>, jar: &Jar, sh: &Shared, to: &Path) -> Result<u64> {
+    // 先拿密钥：正文一来就能解
+    let mut dec = segment_key(http, seg, headers, jar, sh).await?;
     let mut r = http.get(&seg.uri);
     for (k, v) in headers {
         r = r.header(k, v);
@@ -376,64 +560,65 @@ async fn fetch_segment(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap
         let o = off.unwrap_or(0);
         r = r.header("Range", format!("bytes={}-{}", o, o + len.saturating_sub(1)));
     }
-    // 只限制「连上并拿到响应头」和「两次收到数据的间隔」，不限制整段下载的总时长：
-    // 大分片在多路并发、网速一般时要下很久，总超时会把正常下载当成失败反复重试。
-    const IDLE: std::time::Duration = std::time::Duration::from_secs(30);
     let resp = tokio::time::timeout(IDLE, r.send()).await.map_err(|_| anyhow!(tr!("连接超时")))??;
     if !resp.status().is_success() {
         bail!("HTTP {}", resp.status().as_u16());
     }
-    let mut body = resp.content_length().map(|n| Vec::with_capacity(n.min(16 * 1024 * 1024) as usize)).unwrap_or_default();
+    let mut f = tokio::io::BufWriter::with_capacity(256 << 10, tokio::fs::File::create(to).await?);
     let mut stream = resp.bytes_stream();
     use futures_util::StreamExt;
-    let mut counted: u64 = 0;
+    let (mut got, mut wrote) = (0usize, 0u64);
+    let mut counted = 0u64;
     let res: Result<()> = async {
         while let Some(c) = tokio::time::timeout(IDLE, stream.next()).await.map_err(|_| anyhow!(tr!("30 秒没有收到数据")))? {
             let c = c?;
+            got += c.len();
+            if got > MAX_SEGMENT {
+                bail!("segment over {} MB", MAX_SEGMENT >> 20);
+            }
             let n = c.len() as u64;
             counted += n;
             sh.bytes.fetch_add(n, Ordering::Relaxed);
-            body.extend_from_slice(&c);
+            match dec.as_mut() {
+                Some(d) => {
+                    let p = d.push(&c);
+                    f.write_all(&p).await?;
+                    wrote += p.len() as u64;
+                }
+                None => {
+                    f.write_all(&c).await?;
+                    wrote += c.len() as u64;
+                }
+            }
         }
+        if let Some(d) = dec.take() {
+            let p = d.finish()?;
+            f.write_all(&p).await?;
+            wrote += p.len() as u64;
+        }
+        f.flush().await?;
         Ok(())
     }
     .await;
     if let Err(e) = res {
         // 这次没下完，已经算进进度里的字节退回去，重试时再算
-        sh.bytes.fetch_sub(counted, Ordering::Relaxed);
+        let _ = sh.bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| Some(cur.saturating_sub(counted)));
         return Err(e);
     }
-    if let Some(k) = &seg.key {
-        if k.method != "AES-128" {
-            // 分片的报错最后按文字归类（seg_failure）：中文认「可能是 DRM」，各种语言都认得说法里的 SAMPLE-AES。
-            // DRM 的密钥在读取信息时就拦下了（drm_in），走到这里的很少
-            bail!("{}", tr!("不支持的加密方式 {method}（可能是 DRM 保护的视频）", method = k.method));
-        }
-        let ku = k.uri.clone().ok_or_else(|| anyhow!(tr!("缺少密钥地址")))?;
-        let key = {
-            let mut cache = sh.keys.lock().await;
-            if let Some(k) = cache.get(&ku) {
-                *k
-            } else {
-                let mut r = http.get(&ku);
-                for (hk, hv) in headers {
-                    r = r.header(hk, hv);
-                }
-                r = jar.apply(r, &ku, headers);
-                let b = r.send().await?.bytes().await?;
-                let arr: [u8; 16] = b.as_ref().try_into().map_err(|_| anyhow!(tr!("密钥长度不对")))?;
-                cache.insert(ku.clone(), arr);
-                arr
-            }
-        };
-        body = decrypt(&body, &key, &k.iv.unwrap_or_else(|| seq_iv(seg.seq)))?;
-    }
-    Ok(body)
+    Ok(wrote)
 }
 
-/// 下载一个分片列表里的所有分片，更新 job.segs[offset..]。返回每个分片的本地路径。
-/// 第二个返回值：最后一个一直没下好的分片的原因（都下好了就是 None）。
-async fn download_segments(ctx: &Ctx, media: &Media, dir: &Path, offset: usize, headers: &BTreeMap<String, String>, jar: &Jar) -> Result<(Vec<PathBuf>, Option<String>)> {
+/// 下载一组分片（共享信号量与原子字节计数，支持音视频分流并行拉取）。返回每个分片的本地路径与最后一个失败原因。
+async fn download_segments_stream(
+    ctx: &Ctx,
+    media: &Media,
+    dir: &Path,
+    offset: usize,
+    headers: &BTreeMap<String, String>,
+    jar: &Jar,
+    sem: Arc<tokio::sync::Semaphore>,
+    bytes: Arc<AtomicU64>,
+) -> Result<(Vec<PathBuf>, Option<String>)> {
     tokio::fs::create_dir_all(dir).await?;
     let n = media.segments.len();
     let paths: Vec<PathBuf> = (0..n).map(|i| dir.join(format!("{i:05}.seg"))).collect();
@@ -454,8 +639,7 @@ async fn download_segments(ctx: &Ctx, media: &Media, dir: &Path, offset: usize, 
             todo.push(i);
         }
     }
-    let sh = Arc::new(Shared { keys: Mutex::new(HashMap::new()), bytes: AtomicU64::new(0), last_err: Mutex::new(None) });
-    let sem = Arc::new(tokio::sync::Semaphore::new(parallel(ctx.settings.threads)));
+    let sh = Arc::new(Shared { keys: Mutex::new(HashMap::new()), bytes, last_err: Mutex::new(None) });
     let mut set = tokio::task::JoinSet::new();
     for i in todo {
         let seg = media.segments[i].clone();
@@ -465,34 +649,27 @@ async fn download_segments(ctx: &Ctx, media: &Media, dir: &Path, offset: usize, 
             let _permit = sem.acquire_owned().await;
             h.update(|j| j.segs[offset + i] = SegState::Loading);
             let mut tries = h.snapshot().tries.get(offset + i).copied().unwrap_or(0);
-            let mut last_err = String::new();
             loop {
-                match fetch_segment(&http, &seg, &headers, &jar, &sh).await {
-                    Ok(data) => {
-                        let p2 = path.clone();
-                        let ok = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                            let tmp = p2.with_extension("part");
-                            std::fs::write(&tmp, &data)?;
-                            std::fs::rename(&tmp, &p2)
-                        })
-                        .await
-                        .map(|r| r.is_ok())
-                        .unwrap_or(false);
-                        if ok {
-                            h.update(|j| {
-                                j.segs[offset + i] = SegState::Done;
-                                if tries > 0 {
-                                    j.log(tr!("重新下载成功"));
-                                }
-                            });
-                            return;
-                        }
+                let tmp = path.with_extension("part");
+                let got = async {
+                    fetch_segment(&http, &seg, &headers, &jar, &sh, &tmp).await?;
+                    anyhow::Ok(tokio::fs::rename(&tmp, &path).await?)
+                };
+                let last_err = match got.await {
+                    Ok(()) => {
+                        h.update(|j| {
+                            j.segs[offset + i] = SegState::Done;
+                            if tries > 0 {
+                                j.log(tr!("重新下载成功"));
+                            }
+                        });
+                        return;
                     }
                     Err(e) => {
                         tracing::debug!("segment {i} failed: {e}");
-                        last_err = e.to_string();
+                        e.to_string()
                     }
-                }
+                };
                 tries += 1;
                 if tries >= MAX_TRIES {
                     h.update(|j| {
@@ -513,41 +690,7 @@ async fn download_segments(ctx: &Ctx, media: &Media, dir: &Path, offset: usize, 
             }
         });
     }
-    // 进度汇报
-    let total_segs = ctx.h.snapshot().segs.len().max(1);
-    let est_total = ctx.h.snapshot().size;
-    let mut meter = SpeedMeter::default();
-    let mut last_pct_logged = 0usize;
-    let done0 = ctx.h.snapshot().segs.iter().filter(|s| **s == SegState::Done).count();
-    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    loop {
-        let finished = tokio::select! {
-            r = set.join_next() => r.is_none(),
-            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => false,
-        };
-        if !finished && last_emit.elapsed() < std::time::Duration::from_millis(120) {
-            continue;
-        }
-        last_emit = std::time::Instant::now();
-        let b = sh.bytes.load(Ordering::Relaxed) as f64;
-        let sp = meter.push(b);
-        ctx.h.update(|j| {
-            let done = j.segs.iter().filter(|s| **s == SegState::Done).count();
-            // 分片大的时候按分片数算太跳，把正在下的字节也算进来，但不超过估计大小
-            let by_segs = est_total * done as f64 / total_segs as f64;
-            let by_bytes = (est_total * done0 as f64 / total_segs as f64 + mb(b)).min(est_total * 0.99);
-            j.got = if done == total_segs { est_total } else { by_segs.max(by_bytes) };
-            j.speed = mb(sp);
-            let pct = done * 100 / total_segs;
-            if pct / 25 > last_pct_logged / 25 && pct < 100 {
-                j.log(tr!("已下载 {percent}%", percent = pct / 25 * 25));
-            }
-            last_pct_logged = pct;
-        });
-        if finished {
-            break;
-        }
-    }
+    while set.join_next().await.is_some() {}
     let why = sh.last_err.lock().await.clone();
     Ok((paths, why))
 }
@@ -567,22 +710,28 @@ fn seg_failure(why: &str, url: &str) -> Failure {
     }
 }
 
-/// 分片按顺序写成一个文件（单次阻塞线程 + 1 MB 大缓冲流式拷贝，比逐个分片切 async 线程池和 ffconcat 多次重开 demuxer 都快）。
+/// 把 `p` 接在 `f` 后面（一块一块地抄，不整个读进内存；录直播与采样复用）
+async fn append(f: &mut tokio::fs::File, p: &Path) -> Result<u64> {
+    let mut r = BufReader::with_capacity(1 << 20, tokio::fs::File::open(p).await?);
+    Ok(tokio::io::copy_buf(&mut r, f).await?)
+}
+
+/// 分片按顺序写成一个文件（单次阻塞线程池任务 + 1 MB 读写缓冲，避免每片跨异步调度）。
 async fn concat(paths: &[PathBuf], init: Option<&[u8]>, out: &Path) -> Result<()> {
     let paths = paths.to_vec();
     let init = init.map(|b| b.to_vec());
     let out = out.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<()> {
-        use std::io::Write;
-        let mut f = std::io::BufWriter::with_capacity(1024 * 1024, std::fs::File::create(&out)?);
+        use std::io::{BufWriter, Read, Write};
+        let mut f = BufWriter::with_capacity(1 << 20, std::fs::File::create(&out)?);
         if let Some(i) = init {
             f.write_all(&i)?;
         }
-        let mut buf = vec![0u8; 256 * 1024];
+        let mut buf = vec![0u8; 1 << 20];
         for p in &paths {
-            let mut src = std::fs::File::open(p)?;
+            let mut r = std::fs::File::open(p)?;
             loop {
-                let n = std::io::Read::read(&mut src, &mut buf)?;
+                let n = r.read(&mut buf)?;
                 if n == 0 {
                     break;
                 }
@@ -597,28 +746,34 @@ async fn concat(paths: &[PathBuf], init: Option<&[u8]>, out: &Path) -> Result<()
 
 /// 下载选中的清晰度并生成 MP4。
 pub async fn download(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: &Path) -> Result<Output> {
+    // 读取时已经拦过；这里再看一次：恢复回来的旧任务、子列表地址直接交进来的
+    if let Some(f) = scrambled_failure(media_url) {
+        return Err(f.into());
+    }
     let req = ctx.h.snapshot().req;
     let headers = req.headers.clone();
     let jar = ctx.auth.jar();
-    // 音视频播放列表并行拉取
-    let (media_text, audio_text) = match audio_url {
-        Some(u) => {
-            let (vt, at) = tokio::try_join!(
-                fetch_text(&ctx.http, media_url, &headers, &jar),
-                fetch_text(&ctx.http, u, &headers, &jar),
-            )?;
-            (vt, Some((u, at)))
+    // 音视频分片列表并行拉取，少一次 RTT
+    let (media_res, audio_res) = tokio::join!(
+        async {
+            let text = fetch_text(&ctx.http, media_url, &headers, &jar).await?;
+            parse_media(&text, &Url::parse(media_url)?)
+        },
+        async {
+            match audio_url {
+                Some(u) => {
+                    let text = fetch_text(&ctx.http, u, &headers, &jar).await?;
+                    Ok::<_, anyhow::Error>(Some(parse_media(&text, &Url::parse(u)?)?))
+                }
+                None => Ok(None),
+            }
         }
-        None => (fetch_text(&ctx.http, media_url, &headers, &jar).await?, None),
-    };
-    let media = parse_media(&media_text, &Url::parse(media_url)?)?;
+    );
+    let media = media_res?;
     if media.segments.is_empty() {
         return Err(Failure::new(ErrorCode::NoMedia, tr!("分片列表是空的"), format!("no segments: {media_url}")).into());
     }
-    let audio = match audio_text {
-        Some((u, t)) => Some(parse_media(&t, &Url::parse(u)?)?),
-        None => None,
-    };
+    let audio = audio_res?;
     let nv = media.segments.len();
     let na = audio.as_ref().map(|a| a.segments.len()).unwrap_or(0);
     ctx.h.update(|j| {
@@ -630,26 +785,74 @@ pub async fn download(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: 
             j.dur = clock(media.duration());
         }
     });
-    let work = ctx.paths.work.join(format!("hls-{}", crate::util::url_key(media_url)));
-    // 视频轨与音频轨并行下载（原来先等视频全下完才开始下音频）
+    let work = work_dir(&ctx.paths, media_url);
+    let _ = tokio::fs::remove_dir_all(legacy_work_dir(&ctx.paths, media_url)).await;
+    claim_work(&work, media_url, audio_url).await?;
+
+    // 音视频分片共享并发池与原子字节计数，同时并发下载 + 单一定时器汇报进度
+    let sem = Arc::new(tokio::sync::Semaphore::new(parallel(ctx.settings.threads)));
+    let bytes = Arc::new(AtomicU64::new(0));
+    let snap0 = ctx.h.snapshot();
+    let total_segs = snap0.segs.len().max(1);
+    let est_total = snap0.size;
+    let done0 = snap0.segs.iter().filter(|s| **s == SegState::Done).count();
+    let h_prog = ctx.h.clone();
+    let bytes_prog = bytes.clone();
+    let prog_task = tokio::spawn(async move {
+        let mut meter = SpeedMeter::default();
+        let mut last_pct_logged = 0usize;
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(350));
+        loop {
+            tick.tick().await;
+            let b = bytes_prog.load(Ordering::Relaxed) as f64;
+            let sp = meter.push(b);
+            h_prog.update(|j| {
+                let done = j.segs.iter().filter(|s| **s == SegState::Done).count();
+                let by_segs = est_total * done as f64 / total_segs as f64;
+                let by_bytes = (est_total * done0 as f64 / total_segs as f64 + mb(b)).min(est_total * 0.99);
+                j.got = if done == total_segs { est_total } else { by_segs.max(by_bytes) };
+                j.speed = mb(sp);
+                let pct = done * 100 / total_segs;
+                if pct / 25 > last_pct_logged / 25 && pct < 100 {
+                    j.log(tr!("已下载 {percent}%", percent = pct / 25 * 25));
+                }
+                last_pct_logged = pct;
+            });
+        }
+    });
+
     let vdir = work.join("v");
     let adir = work.join("a");
-    let ((vpaths, verr), (apaths, aerr)) = match &audio {
-        Some(a) => {
-            let (vr, ar) = tokio::try_join!(
-                download_segments(ctx, &media, &vdir, 0, &headers, &jar),
-                download_segments(ctx, a, &adir, nv, &headers, &jar),
-            )?;
-            (vr, (Some(ar.0), ar.1))
+    let dl_res = tokio::try_join!(
+        download_segments_stream(ctx, &media, &vdir, 0, &headers, &jar, sem.clone(), bytes.clone()),
+        async {
+            match &audio {
+                Some(a) => {
+                    let (p, e) = download_segments_stream(ctx, a, &adir, nv, &headers, &jar, sem.clone(), bytes.clone()).await?;
+                    Ok::<_, anyhow::Error>((Some(p), e))
+                }
+                None => Ok((None, None)),
+            }
         }
-        None => (download_segments(ctx, &media, &vdir, 0, &headers, &jar).await?, (None, None)),
-    };
+    );
+    prog_task.abort();
+    let ((vpaths, verr), (apaths, aerr)) = dl_res?;
+
+    // 下载结束补刷一次最终进度
+    let b_final = bytes.load(Ordering::Relaxed) as f64;
+    ctx.h.update(|j| {
+        let done = j.segs.iter().filter(|s| **s == SegState::Done).count();
+        let by_segs = est_total * done as f64 / total_segs as f64;
+        let by_bytes = (est_total * done0 as f64 / total_segs as f64 + mb(b_final)).min(est_total * 0.99);
+        j.got = if done == total_segs { est_total } else { by_segs.max(by_bytes) };
+    });
+
     let failed = ctx.h.snapshot().segs.iter().filter(|s| **s == SegState::Failed).count();
     if failed > 0 {
         return Err(seg_failure(&aerr.or(verr).unwrap_or_default(), media_url).into());
     }
 
-    // 合并：音视频初始化段拉取与分片物理拼接并行执行
+    // 合并：音视频初始化段拉取与分片拼接并行执行
     ctx.h.update(|j| {
         j.phase = crate::model::Phase::Merge;
         j.merge = 0.0;
@@ -657,27 +860,28 @@ pub async fn download(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: 
         j.log(tr!("下载完成，正在生成视频文件"));
     });
     let joined_v = work.join(if media.map.is_some() { "video.mp4" } else { "video.ts" });
-    let v_join = async {
-        let init = match &media.map {
-            Some(u) => Some(fetch_init(&ctx.http, u, &headers, &jar).await?),
-            None => None,
-        };
-        concat(&vpaths, init.as_deref(), &joined_v).await
-    };
-    let a_join = async {
-        if let (Some(a), Some(p)) = (&audio, &apaths) {
-            let init = match &a.map {
+    let (_, joined_a) = tokio::try_join!(
+        async {
+            let init = match &media.map {
                 Some(u) => Some(fetch_init(&ctx.http, u, &headers, &jar).await?),
                 None => None,
             };
-            let jp = work.join(if a.map.is_some() { "audio.mp4" } else { "audio.ts" });
-            concat(p, init.as_deref(), &jp).await?;
-            Ok::<Option<PathBuf>, anyhow::Error>(Some(jp))
-        } else {
-            Ok(None)
+            concat(&vpaths, init.as_deref(), &joined_v).await
+        },
+        async {
+            if let (Some(a), Some(p)) = (&audio, &apaths) {
+                let init = match &a.map {
+                    Some(u) => Some(fetch_init(&ctx.http, u, &headers, &jar).await?),
+                    None => None,
+                };
+                let jp = work.join(if a.map.is_some() { "audio.mp4" } else { "audio.ts" });
+                concat(p, init.as_deref(), &jp).await?;
+                Ok::<_, anyhow::Error>(Some(jp))
+            } else {
+                Ok(None)
+            }
         }
-    };
-    let (_, joined_a) = tokio::try_join!(v_join, a_join)?;
+    )?;
     ctx.h.update(|j| j.merge = 30.0);
 
     // 没有 ffmpeg（手机上，看 Runner）：用 Rust 封装（engine/remux.rs），不转码
@@ -689,7 +893,7 @@ pub async fn download(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: 
         .await?;
         ctx.h.update(|j| j.merge = 100.0);
         let _ = tokio::fs::remove_dir_all(&work).await;
-        return Ok(Output { path: out.to_path_buf(), format_done: true });
+        return Ok(Output { path: out.to_path_buf(), format_done: true, reused: false });
     }
     let total = media.duration();
     let mut c = ctx.tools.command(Tool::Ffmpeg)?;
@@ -728,7 +932,7 @@ pub async fn download(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: 
     }
     ctx.h.update(|j| j.merge = 100.0);
     let _ = tokio::fs::remove_dir_all(&work).await;
-    Ok(Output { path: out.to_path_buf(), format_done: true })
+    Ok(Output { path: out.to_path_buf(), format_done: true, reused: false })
 }
 
 // ------------------------------------------------------------------ 录直播（插件嗅探到的直播列表、粘贴的直播 M3U8）
@@ -793,14 +997,16 @@ impl LiveTrack {
         let mut n = 0;
         let mut f = tokio::fs::OpenOptions::new().append(true).open(&file).await?;
         for seg in m.segments.iter().filter(|s| s.seq >= start) {
+            // 先下到旁边，下完整了才接上去
+            let tmp = self.stem.with_extension("seg");
             let got = tokio::select! {
-                r = fetch_retry(&ctx.http, seg, headers, jar, sh) => r,
+                r = fetch_retry(&ctx.http, seg, headers, jar, sh, &tmp) => r,
                 _ = ctx.finish.cancelled() => break,
             };
             match got {
-                Ok(data) => {
-                    f.write_all(&data).await?;
-                    self.bytes += data.len() as u64;
+                Ok(_) => {
+                    self.bytes += append(&mut f, &tmp).await?;
+                    let _ = tokio::fs::remove_file(&tmp).await;
                     self.misses = 0;
                     n += 1;
                 }
@@ -827,10 +1033,10 @@ pub async fn record(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: &P
     let req = ctx.h.snapshot().req;
     let headers = req.headers.clone();
     let jar = ctx.auth.jar();
-    let work = ctx.paths.work.join(format!("hls-rec-{}-{}", crate::util::url_key(media_url), crate::util::now_ms()));
+    let work = ctx.paths.work.join(format!("hls-rec-{}-{}", crate::util::url_key(media_url), crate::util::stamp()));
     tokio::fs::create_dir_all(&work).await?;
     ctx.note_raw(&work);
-    let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: AtomicU64::new(0), last_err: Mutex::new(None) };
+    let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: Arc::new(AtomicU64::new(0)), last_err: Mutex::new(None) };
     let mut v = LiveTrack::new(media_url, work.join("video"));
     let mut a = audio_url.map(|u| LiveTrack::new(u, work.join("audio")));
     let mut meter = SpeedMeter::default();
@@ -904,7 +1110,7 @@ pub async fn record(ctx: &Ctx, media_url: &str, audio_url: Option<&str>, out: &P
     let afile = a.as_ref().and_then(|a| a.file.clone()).filter(|_| a.as_ref().is_some_and(|a| a.bytes > 0));
     let path = crate::ffmpeg::tidy_recording(&ctx.tools, &vfile, afile.as_deref(), dir, &stem).await?;
     let _ = tokio::fs::remove_dir_all(&work).await;
-    Ok(Output { path, format_done: true })
+    Ok(Output { path, format_done: true, reused: false })
 }
 
 /// 录直播的中间目录里录到的部分（Captae 在录制中途退出、下次打开时整理用）：画面那一路和单独一路的声音
@@ -915,11 +1121,11 @@ pub fn recorded_tracks(dir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
 
 // ------------------------------------------------------------------ 只下一小段（命令行 --sample）
 
-async fn fetch_retry(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap<String, String>, jar: &Jar, sh: &Shared) -> Result<Vec<u8>> {
+async fn fetch_retry(http: &reqwest::Client, seg: &Segment, headers: &BTreeMap<String, String>, jar: &Jar, sh: &Shared, to: &Path) -> Result<u64> {
     let mut tries = 0u8;
     loop {
-        match fetch_segment(http, seg, headers, jar, sh).await {
-            Ok(b) => return Ok(b),
+        match fetch_segment(http, seg, headers, jar, sh, to).await {
+            Ok(n) => return Ok(n),
             Err(e) => {
                 tries += 1;
                 if tries >= MAX_TRIES {
@@ -945,7 +1151,11 @@ async fn fetch_init(http: &reqwest::Client, init: &Init, headers: &BTreeMap<Stri
     if !resp.status().is_success() {
         return Err(errors::http_status(resp.status().as_u16(), url).into());
     }
-    let mut b = resp.bytes().await?.to_vec();
+    // 说了范围的：服务器不认 Range、回了整个文件（200）时只读到这一段的末尾为止，不把整个文件读进内存
+    let mut b = match init.range {
+        Some((len, off)) => read_up_to(resp, (off.saturating_add(len) as usize).min(MAX_INIT), url).await?,
+        None => read_limited(resp, MAX_INIT, url).await?,
+    };
     // 服务器不认 Range、回了整个文件（200）：只留要的那一段
     if let Some((len, off)) = init.range {
         if b.len() as u64 > len {
@@ -963,17 +1173,17 @@ async fn sample_track(http: &reqwest::Client, url: &str, headers: &BTreeMap<Stri
     if media.segments.is_empty() {
         return Err(Failure::new(ErrorCode::NoMedia, tr!("分片列表是空的"), format!("no segments: {url}")).into());
     }
-    let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: AtomicU64::new(0), last_err: Mutex::new(None) };
+    let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: Arc::new(AtomicU64::new(0)), last_err: Mutex::new(None) };
     let mut f = tokio::fs::File::create(out).await?;
     if let Some(m) = &media.map {
         f.write_all(&fetch_init(http, m, headers, jar).await?).await?;
     }
     let (mut got, mut secs) = (0u64, 0.0);
+    let tmp = out.with_extension("seg");
     for seg in &media.segments {
-        let b = fetch_retry(http, seg, headers, jar, &sh).await.map_err(|e| seg_failure(&format!("{} → {e:#}", seg.uri), url))?;
-        got += b.len() as u64;
+        fetch_retry(http, seg, headers, jar, &sh, &tmp).await.map_err(|e| seg_failure(&format!("{} → {e:#}", seg.uri), url))?;
+        got += append(&mut f, &tmp).await?;
         secs += seg.dur;
-        f.write_all(&b).await?;
         let enough = match max_secs {
             Some(t) => secs >= t,
             None => got >= max_bytes,
@@ -983,6 +1193,7 @@ async fn sample_track(http: &reqwest::Client, url: &str, headers: &BTreeMap<Stri
         }
     }
     f.flush().await?;
+    let _ = tokio::fs::remove_file(&tmp).await;
     Ok(secs)
 }
 
@@ -1113,7 +1324,66 @@ seg9.ts
         let mut buf = plain.clone();
         buf.resize(32, 0);
         let ct = Enc::new(&key.into(), &iv.into()).encrypt_padded_mut::<Pkcs7>(&mut buf, plain.len()).unwrap().to_vec();
-        assert_eq!(decrypt(&ct, &key, &iv).unwrap(), plain);
+        let decrypt = |ct: &[u8], step: usize| {
+            let mut d = Decryptor::new(&key, &iv);
+            let mut out = vec![];
+            for c in ct.chunks(step) {
+                out.extend(d.push(c));
+            }
+            d.finish().map(|p| [out, p].concat())
+        };
+        assert_eq!(decrypt(&ct, 1000).unwrap(), plain);
+        // 一块一块地来，切在哪都一样；正好是整数个分组的也一样（最后多一个全是填充的分组）
+        for len in [0usize, 1, 15, 16, 17, 4096, 100_003] {
+            let plain: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
+            let mut buf = plain.clone();
+            buf.resize(len + 16, 0);
+            let ct = Enc::new(&key.into(), &iv.into()).encrypt_padded_mut::<Pkcs7>(&mut buf, len).unwrap().to_vec();
+            for step in [1usize, 15, 16, 33, 8192] {
+                assert!(decrypt(&ct, step).unwrap() == plain, "{len} 字节，每次 {step}");
+            }
+            // 少了一截的解不出来
+            assert!(decrypt(&ct[..ct.len() - 1], 16).is_err());
+        }
+        assert!(decrypt(&[], 16).is_err());
+    }
+
+    /// 安全扫描 F4：分段边下边写盘，不等整段到齐（到齐才写就是整段在内存里）；断在半路的，写了一半的删掉、进度退回去
+    #[tokio::test]
+    async fn segments_stream_to_disk() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut b = [0u8; 4096];
+            let _ = s.read(&mut b).await;
+            s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", 8 << 20).as_bytes()).await.unwrap();
+            s.write_all(&vec![1u8; 4 << 20]).await.unwrap();
+            // 前一半到盘上了，断开：这一段没下完整
+            let _ = wait.await;
+        });
+        let d = tempfile::tempdir().unwrap();
+        let to = d.path().join("00000.part");
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sh = Arc::new(Shared { keys: Mutex::new(HashMap::new()), bytes: Arc::new(AtomicU64::new(0)), last_err: Mutex::new(None) });
+        let seg = Segment { uri: format!("http://{addr}/s.ts"), dur: 1.0, seq: 0, key: None, range: None };
+        let (sh2, to2) = (sh.clone(), to.clone());
+        let t = tokio::spawn(async move { fetch_segment(&http, &seg, &BTreeMap::new(), &Jar::default(), &sh2, &to2).await });
+        let mut on_disk = 0;
+        for _ in 0..200 {
+            on_disk = std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0);
+            if on_disk >= 3 << 20 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(on_disk >= 3 << 20, "一半到了还没写盘：{on_disk}");
+        let _ = go.send(());
+        assert!(t.await.unwrap().is_err());
+        assert!(!to.exists(), "没下完整的删掉");
+        assert_eq!(sh.bytes.load(Ordering::Relaxed), 0);
     }
     /// apple-da3434（bipbop_adv_example_hevc 的 v2/prog_index.m3u8 开头，2026-11-24 抓的）：整个视频是一个 main.mp4，
     /// 初始化分片和每一段都是字节范围
@@ -1180,6 +1450,35 @@ v-0576p-1400k-libx264-s3.mp4
         assert_eq!(drm_failure("https://a/x.m3u8", "x".into()).code, ErrorCode::Drm);
     }
 
+    /// issue #20：央视网私有加密的高清（/asp/h5e/、/asp/enc/、/asp/enc2/）认得出，不加密的 /asp/hls/ 和别的网站照旧。
+    /// 例子和插件的 scripts/test-extension.mjs 里 scrambledHls 那一组一样，改一边要改另一边
+    #[tokio::test]
+    async fn scrambled_cctv_hls() {
+        let p = "0303000a/3/default/d936e7f7b1de4d34af7666026dc2f5d4";
+        for u in [
+            format!("https://dh5.cntv.cdn20.com/asp/h5e/hls/main/{p}/main.m3u8?maxbr=2048&contentid=15120519184043"),
+            format!("https://dh5.cntv.cdn20.com/asp/h5e/hls/1200/{p}/1200.m3u8"),
+            format!("https://dhls.cntv.cdn20.com/asp/enc/hls/main/{p}/main.m3u8?maxbr=2048&contentid=18120319242338"),
+            format!("https://dhls2.cntv.cdn20.com/asp/enc2/hls/2000/{p}/2000.m3u8"),
+            format!("https://dh5.cntv.myalicdn.com/asp/h5e/hls/450/{p}/450.m3u8"),
+        ] {
+            assert_eq!(scrambled(&u), Some("cctv"), "{u}");
+        }
+        for u in [
+            format!("https://hls.cntv.cdn20.com/asp/hls/main/{p}/main.m3u8?maxbr=2048"),
+            format!("https://hls.cntv.cdn20.com/asp/hls/450/{p}/450.m3u8"),
+            format!("https://dhls.cntv.cdn20.com/asp/hlsaudio/hls/main/{p}/main.m3u8"),
+            "https://example.com/asp/h5e/hls/main/x/main.m3u8".into(),
+            "https://notcntv.com/asp/enc/hls/main.m3u8".into(),
+            "not a url".into(),
+        ] {
+            assert_eq!(scrambled(&u), None, "{u}");
+        }
+        // 读取时直接拦下（不联网：认出来就不去读列表）
+        let e = probe(&reqwest::Client::new(), &format!("https://dh5.cntv.cdn20.com/asp/h5e/hls/main/{p}/main.m3u8"), &BTreeMap::new(), &Jar::default()).await.err().unwrap();
+        assert_eq!(crate::errors::failure_in(&e).unwrap().code, ErrorCode::Drm);
+    }
+
     /// 竖屏的清晰度按短边叫（插件发现：B 站竖屏列成「1920p、854p、640p」）
     #[test]
     fn vertical_labels() {
@@ -1194,5 +1493,87 @@ v-0576p-1400k-libx264-s3.mp4
         let a = attrs("BANDWIDTH=1,CODECS=\"a,b\",RESOLUTION=1x2");
         assert_eq!(a["CODECS"], "a,b");
         assert_eq!(a["RESOLUTION"], "1x2");
+    }
+    fn too_big(r: Result<Media>) -> bool {
+        r.err().and_then(|e| errors::failure_in(&e).map(|f| f.reason.as_deref() == Some("playlist_too_big"))).unwrap_or(false)
+    }
+
+    /// F6：列表里的地址长度、分段数、地址加起来的总量都有上限（原来每段各存一份密钥和地址，一份 4 MB 的列表能要走几百 GB 内存）
+    #[test]
+    fn playlist_limits() {
+        let base = Url::parse("https://a.com/p/i.m3u8").unwrap();
+        let long = "a".repeat(8193);
+        assert!(too_big(parse_media(&format!("#EXTM3U\n#EXTINF:1,\n{long}\n#EXT-X-ENDLIST\n"), &base)), "分段地址太长");
+        assert!(too_big(parse_media(&format!("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"{long}\"\n#EXTINF:1,\ns.ts\n#EXT-X-ENDLIST\n"), &base)), "密钥地址太长");
+        assert!(too_big(parse_media(&format!("#EXTM3U\n#EXT-X-MAP:URI=\"{long}\"\n#EXTINF:1,\ns.ts\n#EXT-X-ENDLIST\n"), &base)), "初始化分片地址太长");
+        // 列表自己的地址很长：每段拼出来的地址跟着长
+        let long_base = Url::parse(&format!("https://a.com/{}/i.m3u8", "d".repeat(8200))).unwrap();
+        assert!(too_big(parse_media("#EXTM3U\n#EXTINF:1,\nsegment-0001.ts\n#EXT-X-ENDLIST\n", &long_base)));
+        let many = format!("#EXTM3U\n{}#EXT-X-ENDLIST\n", "#EXTINF:1,\ns.ts\n".repeat(100_001));
+        assert!(too_big(parse_media(&many, &base)), "分段太多");
+        // 没到上限的照常
+        let ok = format!("#EXTM3U\n{}#EXT-X-ENDLIST\n", "#EXTINF:1,\ns.ts\n".repeat(20_000));
+        assert_eq!(parse_media(&ok, &base).unwrap().segments.len(), 20_000);
+        let signed = format!("s.ts?token={}", "t".repeat(4000));
+        assert_eq!(parse_media(&format!("#EXTM3U\n#EXTINF:1,\n{signed}\n#EXT-X-ENDLIST\n"), &base).unwrap().segments.len(), 1);
+        // 主列表：太长的那一路不要，路数有上限
+        let master = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2,RESOLUTION=1280x720\n{long}\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=640x360\nok.m3u8\n");
+        let v = parse_master(&master, &base);
+        assert_eq!(v.iter().map(|v| v.p.as_str()).collect::<Vec<_>>(), ["360p"]);
+        let lots: String = (0..5000).map(|i| format!("#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION=99999x{}\nv{i}.m3u8\n", i + 1, i + 144)).collect();
+        assert!(parse_master(&format!("#EXTM3U\n{lots}"), &base).len() <= 1000);
+    }
+
+    /// F6：正文也有上限（列表、密钥、初始化分片、分段），不会被一个发不完的回应撑爆
+    #[tokio::test]
+    async fn oversized_bodies_are_cut_off() {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let jar = Jar::default();
+        let none = BTreeMap::new();
+        let mut big = b"#EXTM3U\n".to_vec();
+        big.resize(MAX_PLAYLIST + 1024, b'#');
+        let (addr, _) = crate::net::testkit::local_site(big).await;
+        let e = fetch_text(&http, &format!("http://{addr}/big.m3u8"), &none, &jar).await.unwrap_err();
+        assert_eq!(errors::failure_in(&e).and_then(|f| f.reason.clone()).as_deref(), Some("playlist_too_big"), "{e:#}");
+        // 密钥最多 4 KB（真的密钥 16 字节）；初始化分片说了范围的只读到范围为止
+        let (addr, _) = crate::net::testkit::local_site(vec![7u8; 1 << 20]).await;
+        let seg = Segment { uri: format!("http://{addr}/s.ts"), dur: 1.0, seq: 0, key: Some(Arc::new(Key { method: "AES-128".into(), uri: Some(format!("http://{addr}/k.key")), iv: None, keyformat: None })), range: None };
+        let sh = Shared { keys: Mutex::new(HashMap::new()), bytes: Arc::new(AtomicU64::new(0)), last_err: Mutex::new(None) };
+        let d = tempfile::tempdir().unwrap();
+        assert!(fetch_segment(&http, &seg, &none, &jar, &sh, &d.path().join("s.part")).await.is_err());
+        assert!(sh.keys.lock().await.is_empty());
+        let init = fetch_init(&http, &Init { uri: format!("http://{addr}/main.mp4"), range: Some((100, 50)) }, &none, &jar).await.unwrap();
+        assert_eq!(init.len(), 100);
+        assert_eq!(read_limited(http.get(format!("http://{addr}/x")).send().await.unwrap(), 4096, "x").await.map(|b| b.len()).map_err(|e| e.to_string()).ok(), None);
+    }
+
+    /// F6：同一把密钥各段共用一份，不各存一份
+    #[test]
+    fn key_is_shared_between_segments() {
+        let m = parse_media("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\"\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n#EXT-X-ENDLIST\n", &Url::parse("https://a.com/i.m3u8").unwrap()).unwrap();
+        assert!(Arc::ptr_eq(m.segments[0].key.as_ref().unwrap(), m.segments[1].key.as_ref().unwrap()));
+    }
+
+    /// F13、F14：分片目录记着是哪条链接的；不是自己的（名字撞了、旧版本留下的）清空了再用
+    #[tokio::test]
+    async fn work_dir_belongs_to_one_playlist() {
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("hls-x");
+        claim_work(&work, "https://a.com/v.m3u8", None).await.unwrap();
+        std::fs::create_dir_all(work.join("v")).unwrap();
+        std::fs::write(work.join("v/00000.seg"), b"mine").unwrap();
+        // 同一条链接再来（暂停后继续）：下好的留着
+        claim_work(&work, "https://a.com/v.m3u8", None).await.unwrap();
+        assert!(work.join("v/00000.seg").exists());
+        // 别的链接、换了声音那一路：不认里面的分片
+        claim_work(&work, "https://evil.example/v.m3u8", None).await.unwrap();
+        assert!(!work.join("v/00000.seg").exists());
+        std::fs::create_dir_all(work.join("v")).unwrap();
+        std::fs::write(work.join("v/00000.seg"), b"x").unwrap();
+        claim_work(&work, "https://evil.example/v.m3u8", Some("https://evil.example/a.m3u8")).await.unwrap();
+        assert!(!work.join("v/00000.seg").exists());
+        // 名字用 SHA-256（128 位），不是 FNV
+        let k = crate::util::url_digest("https://a.com/v.m3u8");
+        assert_eq!((k.len(), k.as_str()), (32, &hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"https://a.com/v.m3u8"))[..32]));
     }
 }

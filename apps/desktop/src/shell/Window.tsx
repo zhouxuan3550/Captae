@@ -1,6 +1,6 @@
 // 窗口骨架：侧栏 + 主区面板 + 弹窗 + 提示条，以及几件全局的事（剪贴板提示、下载完成提示、⌘K）。
 import { SidebarLeftIcon } from "@hugeicons/core-free-icons";
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Toaster } from "sonner";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/i18n";
@@ -15,11 +15,18 @@ import { Downloads } from "@/pages/Downloads";
 import { setSubsNew } from "@/pages/subs/store";
 import { getDialog, openDialog, subscribeDialog } from "./actions";
 import { AppUpdateHost } from "./AppUpdate";
+import { CommunityHost } from "./Community";
 import { DropZone, useDrop } from "./DropZone";
 import { Sidebar, WindowDots } from "./Sidebar";
 import { TitleBar } from "./WindowControls";
+// D2 网页版：没有窗口按钮和红绿灯；连不上服务器的说明；拖文件进来是上传（web/）
+import { WEB } from "@/web/env";
+import { WebOffline } from "@/web/MainParts";
+import { setWebSettingsAt } from "@/web/server";
+import { PHONES_ENABLED } from "@/lib/phones";
+import { UploadTray, useWebDrop, WebDropZone } from "@/web/Upload";
 
-// 非首屏页面和弹窗按需分包加载，大幅缩小首屏 JS 体积；挂载空闲后静默预取，切换无等待感
+// 非首屏页面与弹窗按需拆分，缩小冷启动主包体积，首屏渲染后在空闲期静默预热
 const loadLibrary = () => import("@/pages/Library").then((m) => ({ default: m.Library }));
 const loadSubscriptions = () => import("@/pages/Subscriptions").then((m) => ({ default: m.Subscriptions }));
 const loadAgent = () => import("@/pages/Agent").then((m) => ({ default: m.Agent }));
@@ -46,6 +53,7 @@ export function Window() {
   const [narrow, setNarrow] = useState(narrowQuery.matches);
   const [sideOpen, setSideOpen] = useState(false); // 窄窗口时侧栏盖在上面
   const drag = useDrop(); // 拖文件、链接进窗口（DropZone.tsx）
+  const webDrag = useWebDrop(); // D2 网页版：浏览器自己的拖放事件（桌面端的那套是 Tauri 的，在浏览器里不挂）
 
   useEffect(() => {
     const f = () => setNarrow(narrowQuery.matches);
@@ -53,9 +61,47 @@ export function Window() {
     return () => narrowQuery.removeEventListener("change", f);
   }, []);
 
-  const collapsed = narrow ? !sideOpen : sideOff;
+  // 空闲时预热非首屏分包，首次切换标签页和打开设置零等待
+  useEffect(() => {
+    const warm = () => {
+      void loadLibrary();
+      void loadSettings();
+      void loadSubscriptions();
+      void loadAgent();
+      void loadExtension();
+    };
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+    if (typeof ric === "function") {
+      const id = ric(warm, { timeout: 1500 });
+      return () => cic?.(id);
+    }
+    const id = window.setTimeout(warm, 800);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  // 放大后的预览开着时侧栏自动收起（1280×800 下宽银幕的画面从 632 宽变成 868 宽）。这是临时的：不改记下来的 sideOff，
+  // 回素材库就是进去之前的样子（本来收着的还收着）。放大期间用户自己点开了侧栏，只管到这一次放大结束
+  const bigView = useApp((s) => s.bigView);
+  const [bigSide, setBigSide] = useState(false);
+  useEffect(() => {
+    if (!bigView) setBigSide(false);
+  }, [bigView]);
+  // 进、出放大后的预览带来的这一下收起和放回不带过渡（data-snap，theme.css）：进出那一页本身不做过渡（docs/MOTION.md 第 3 节 o），
+  // 出来多半是按 Esc（键盘触发的不动）；侧栏要是照常用 250ms 变宽，画面那一块（原生层）就得跟着走 250ms，实测途中会错开几帧。
+  // 放大期间用户自己点侧栏按钮的那一下照常有过渡。标记留到这一次画完以后再拿掉（用定时器：窗口被挡住时 requestAnimationFrame 不来）
+  const [snapFor, setSnapFor] = useState(bigView);
+  const snap = snapFor !== bigView;
+  useEffect(() => {
+    if (!snap) return;
+    const id = window.setTimeout(() => setSnapFor(bigView), 80);
+    return () => window.clearTimeout(id);
+  }, [snap, bigView]);
+
+  const collapsed = narrow ? !sideOpen : bigView ? !bigSide : sideOff;
   const toggle = () => {
     if (narrow) setSideOpen((v) => !v);
+    else if (bigView) setBigSide((v) => !v);
     else
       setSideOff((v) => {
         setPref("sideOff", !v);
@@ -65,15 +111,6 @@ export function Window() {
 
   // 换页面时，窄窗口里盖着的侧栏收起来
   useEffect(() => setSideOpen(false), [page]);
-
-  // 首屏渲染稳定后在空闲时段预取次级页面分包，减少首次切换等待
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadLibrary();
-      void loadSettings();
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, []);
 
   // ⌘K（Windows、Linux 是 Ctrl+K）：去素材库搜索；Esc：收起盖着的侧栏
   useEffect(() => {
@@ -88,10 +125,20 @@ export function Window() {
     return () => removeEventListener("keydown", f);
   }, []);
 
+  // 网页版：首次设置的「好了」那一页点「现在去配」进来（/?open=phone）：打开设置、滚到「手机」那一组，再把这个参数从地址里去掉。
+  // 手机 App 发布以前「设置 › 手机」藏着（lib/phones.ts）：参数照样去掉，不打开设置
+  useEffect(() => {
+    if (!WEB || new URLSearchParams(location.search).get("open") !== "phone") return;
+    history.replaceState(null, "", location.pathname + location.hash);
+    if (!PHONES_ENABLED) return;
+    setWebSettingsAt("phone");
+    openDialog("settings");
+  }, []);
+
   // 剪贴板提示：复制了视频链接、1 分钟内把 Captae 拿到前面时后端发 clipboard 事件（复制那一刻什么都不弹，见 src-tauri/src/clip_ask.rs）。
   // 刚打开 Captae 的那一下，后端等页面开始听事件了才问：这里（子组件的监听都挂好以后）告诉它一声
   useEffect(() => {
-    invoke("clip_check").catch(() => undefined);
+    if (!WEB) invoke("clip_check").catch(() => undefined);
   }, []);
 
   // 下载页自己在输入框上方提示；别的页面弹一条提示条
@@ -141,56 +188,57 @@ export function Window() {
   // 弹窗和提示条放在网格外面：它们不是版面的一格（Sonner 的外框是普通元素，放进网格会多出一行）
   return (
     <>
-      <div className="cp cp-window" data-side={collapsed ? "off" : "on"} data-narrow={narrow || undefined}>
+      <div className="cp cp-window" data-side={collapsed ? "off" : "on"} data-narrow={narrow || undefined} data-snap={snap || undefined}>
         {/* Windows、Linux：窗口最上面一条，放「收起 / 展开侧栏」和窗口按钮（主窗口无边框，系统不画标题栏） */}
-        {!isMac && <TitleBar collapsed={collapsed} onToggle={toggle} />}
+        {!isMac && !WEB && <TitleBar collapsed={collapsed} onToggle={toggle} />}
         <Sidebar onToggle={toggle} />
         {/* 遮罩在窄窗口里一直挂着、用 data-open 开关：收起时和侧栏一起淡出（原来一收就卸掉，遮罩第一帧就没了，侧栏还在往外滑） */}
         {narrow && <div className="cp-side-scrim" data-open={sideOpen || undefined} onClick={() => setSideOpen(false)} />}
-        {collapsed && isMac && (
+        {collapsed && (isMac || WEB) && (
           <div className="cp-side-float" data-tauri-drag-region>
-            <WindowDots />
+            {!WEB && <WindowDots />}
             <IconButton icon={SidebarLeftIcon} label={t("展开侧栏")} size="sm" onClick={toggle} />
           </div>
         )}
         {offline ? (
           <main className="cp-main solo">
-            <div className="cp-offline">
-              <b>{t("Captae 的后台没有响应")}</b>
-              <span>{t("退出 Captae 再打开一次试试。还是不行的话，把下面这行字发给我们。")}</span>
-              <code>{offline}</code>
-            </div>
+            {WEB ? (
+              <WebOffline detail={offline} />
+            ) : (
+              <div className="cp-offline">
+                <b>{t("Captae 的后台没有响应")}</b>
+                <span>{t("退出 Captae 再打开一次试试。还是不行的话，把下面这行字发给我们。")}</span>
+                <code>{offline}</code>
+              </div>
+            )}
           </main>
-        ) : page === "library" ? (
-          <Suspense fallback={<main className="cp-main solo" />}>
-            <Library />
-          </Suspense>
-        ) : page === "subs" ? (
-          <Suspense fallback={<main className="cp-main solo" />}>
-            <Subscriptions />
-          </Suspense>
-        ) : page === "agent" ? (
-          <Suspense fallback={<main className="cp-main solo" />}>
-            <Agent />
-          </Suspense>
-        ) : page === "extension" ? (
-          <Suspense fallback={<main className="cp-main solo" />}>
-            <Extension />
-          </Suspense>
-        ) : (
+        ) : page === "downloads" ? (
           <Downloads />
+        ) : (
+          <Suspense fallback={<main className="cp-main" />}>
+            {page === "library" ? (
+              <Library />
+            ) : page === "subs" ? (
+              <Subscriptions />
+            ) : page === "agent" ? (
+              <Agent />
+            ) : page === "extension" ? (
+              <Extension />
+            ) : (
+              <Downloads />
+            )}
+          </Suspense>
         )}
       </div>
-      {dialog === "settings" && (
-        <Suspense fallback={null}>
-          <SettingsDialog open onClose={() => openDialog(null)} />
-        </Suspense>
-      )}
       <Suspense fallback={null}>
-        <OnboardingHost open={dialog === "onboarding"} onClose={() => openDialog(null)} />
+        <SettingsDialog open={dialog === "settings"} onClose={() => openDialog(null)} />
+        {!WEB && <OnboardingHost open={dialog === "onboarding"} onClose={() => openDialog(null)} />}
       </Suspense>
-      <AppUpdateHost />
+      {!WEB && <AppUpdateHost />}
+      {!WEB && <CommunityHost />}
       <DropZone drag={drag} />
+      {WEB && <WebDropZone drag={webDrag} />}
+      {WEB && <UploadTray offset={dockBelow ? 132 : 24} />}
       <ToastLayer offset={dockBelow ? 132 : 24} />
     </>
   );

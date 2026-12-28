@@ -245,7 +245,7 @@ fn looks_like_ytdlp(exe: &Path) -> bool {
 
 /// 后台预热一个常驻 Worker（例如应用启动时调用），让用户的第一次解析也免除冷启动耗时。
 pub async fn warmup(tools: &Toolbox) {
-    if !tools.runner.spawns() {
+    if !tools.runner.spawns() || tools.block_internal {
         return;
     }
     let Ok(exe) = tools.path(Tool::YtDlp) else { return };
@@ -267,7 +267,7 @@ pub async fn warmup(tools: &Toolbox) {
 /// - `Some(Err(stderr))`：yt-dlp 提取报错（交给 `errors::classify`）
 /// - `None`：常驻 Worker 不可用或异常中断，调用方回退到传统子进程
 pub async fn probe(tools: &Toolbox, args: &[String], timeout: Duration) -> Option<Result<Value, String>> {
-    if !tools.runner.spawns() {
+    if !tools.runner.spawns() || tools.block_internal {
         return None;
     }
     let exe = tools.path(Tool::YtDlp).ok()?;
