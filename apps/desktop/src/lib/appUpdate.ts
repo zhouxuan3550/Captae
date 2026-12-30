@@ -9,7 +9,7 @@ import { upcomingNotes } from "./releaseNotes";
 import { getState, isActive, setState } from "./store";
 import type { AppUpdateStatus, Job } from "./types";
 
-const RELEASES = "https://github.com/sol1560/Captae/releases";
+const RELEASES = "https://github.com/zhouxuan3550/Captae/releases";
 
 /** 「0.10.0」比「0.9.2」新：按点分开逐段比数字（和插件 background.js 的 newerVersion 一样） */
 export function newerVersion(a: string, b: string): boolean {

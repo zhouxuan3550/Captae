@@ -639,7 +639,7 @@ function AboutCaptae({ s }: { s: Settings }) {
                   ? t("有新版本时在后台下载好，点「重新打开」装上（要输入密码）。只连接 GitHub 查版本，不发送任何个人信息")
                   : t("有新版本时在后台下载好，下次打开 Captae 就是新版。只连接 GitHub 查版本，不发送任何个人信息")
               }
-              checked={s.appAutoUpdate ?? true}
+              checked={s.appAutoUpdate ?? false}
               onChange={(e) => {
                 const on = e.target.checked;
                 // 打开时已经知道有新版：设置存好以后马上开始下载（后端按 settings.json 里的开关决定下不下）

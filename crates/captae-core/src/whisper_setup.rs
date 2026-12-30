@@ -8,29 +8,85 @@ use crate::queue::Core;
 use crate::tools::Tool;
 use crate::tr;
 use anyhow::{anyhow, bail, Context, Result};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// whisper.cpp 官方 GGML 模型仓库前缀（可通过 `CAPTAE_WHISPER_MODEL_BASE` 替换镜像或测试服务）
+/// whisper.cpp 官方 GGML 模型仓库前缀（可通过 `CAPTAE_WHISPER_MODEL_BASE` 替换 HTTPS 镜像）
 const GGML_MODEL_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
-/// 校验模型名，避免路径穿越
-fn valid_model_name(model: &str) -> Result<&str> {
-    let m = model.trim();
-    if m.is_empty() || m.contains('/') || m.contains('\\') || m.contains("..") || !m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
-        bail!(tr!("下载识别模型失败：{error}", error = format!("invalid model name: {model}")));
-    }
-    Ok(m)
+/// 官方 whisper.cpp GGML 模型白名单与固定字节数、SHA-256（来自 ggerganov/whisper.cpp LFS OID）
+#[derive(Debug, Clone, Copy)]
+struct GgmlSpec {
+    name: &'static str,
+    size: u64,
+    sha256: &'static str,
 }
 
-/// GGML 模型的下载地址（支持 `CAPTAE_WHISPER_MODEL_BASE` 覆盖，便于镜像与单测）
+const GGML_SPECS: &[GgmlSpec] = &[
+    GgmlSpec { name: "tiny", size: 77_691_713, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21" },
+    GgmlSpec { name: "tiny.en", size: 77_704_715, sha256: "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f" },
+    GgmlSpec { name: "tiny-q5_1", size: 32_152_673, sha256: "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7" },
+    GgmlSpec { name: "tiny-q8_0", size: 43_537_433, sha256: "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca" },
+    GgmlSpec { name: "base", size: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" },
+    GgmlSpec { name: "base.en", size: 147_964_211, sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002" },
+    GgmlSpec { name: "base-q5_1", size: 59_707_625, sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898" },
+    GgmlSpec { name: "base-q8_0", size: 81_768_585, sha256: "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9" },
+    GgmlSpec { name: "small", size: 487_601_967, sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b" },
+    GgmlSpec { name: "small.en", size: 487_614_201, sha256: "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d" },
+    GgmlSpec { name: "small-q5_1", size: 190_085_487, sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb" },
+    GgmlSpec { name: "small-q8_0", size: 264_464_607, sha256: "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f" },
+    GgmlSpec { name: "medium", size: 1_533_763_059, sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208" },
+    GgmlSpec { name: "medium.en", size: 1_533_774_781, sha256: "cc37e93478338ec7700281a7ac30a10128929eb8f427dda2e865faa8f6da4356" },
+    GgmlSpec { name: "medium-q5_0", size: 539_212_467, sha256: "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f" },
+    GgmlSpec { name: "medium-q8_0", size: 823_369_779, sha256: "42a1ffcbe4167d224232443396968db4d02d4e8e87e213d3ee2e03095dea6502" },
+    GgmlSpec { name: "large-v1", size: 3_094_623_691, sha256: "7d99f41a10525d0206bddadd86760181fa920438b6b33237e3118ff6c83bb53d" },
+    GgmlSpec { name: "large-v2", size: 3_094_623_691, sha256: "9a423fe4d40c82774b6af34115b8b935f34152246eb19e80e376071d3f999487" },
+    GgmlSpec { name: "large-v2-q5_0", size: 1_080_732_091, sha256: "3a214837221e4530dbc1fe8d734f302af393eb30bd0ed046042ebf4baf70f6f2" },
+    GgmlSpec { name: "large-v2-q8_0", size: 1_656_129_691, sha256: "fef54e6d898246a65c8285bfa83bd1807e27fadf54d5d4e81754c47634737e8c" },
+    GgmlSpec { name: "large-v3", size: 3_095_033_483, sha256: "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2" },
+    GgmlSpec { name: "large-v3-q5_0", size: 1_081_140_203, sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1" },
+    GgmlSpec { name: "large-v3-turbo", size: 1_624_555_275, sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69" },
+    GgmlSpec { name: "large-v3-turbo-q5_0", size: 574_041_195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2" },
+    GgmlSpec { name: "large-v3-turbo-q8_0", size: 874_188_075, sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1" },
+];
+
+fn ggml_spec(model: &str) -> Result<&'static GgmlSpec> {
+    let m = model.trim();
+    GGML_SPECS
+        .iter()
+        .find(|s| s.name == m)
+        .ok_or_else(|| anyhow!(tr!("下载识别模型失败：{error}", error = format!("invalid model name: {model}"))))
+}
+
+/// 校验模型名必须在官方白名单中，同时阻断路径穿越与 faster-whisper 任意 HF 仓库注入
+pub(crate) fn valid_model_name(model: &str) -> Result<&'static str> {
+    Ok(ggml_spec(model)?.name)
+}
+
+fn validate_model_base(base: &str) -> Result<&str> {
+    let b = base.trim().trim_end_matches('/');
+    if b.starts_with("https://") {
+        return Ok(b);
+    }
+    #[cfg(any(debug_assertions, test))]
+    if b.starts_with("http://127.0.0.1:") || b.starts_with("http://localhost:") || b == "http://127.0.0.1" || b == "http://localhost" {
+        return Ok(b);
+    }
+    bail!(tr!("下载识别模型失败：{error}", error = format!("model base must use https://: {b}")));
+}
+
+/// GGML 模型的下载地址（支持 `CAPTAE_WHISPER_MODEL_BASE` 覆盖；发行版强制 HTTPS）
 pub fn ggml_model_url(model: &str) -> Result<String> {
     let m = valid_model_name(model)?;
-    let base = std::env::var("CAPTAE_WHISPER_MODEL_BASE")
+    let base = match std::env::var("CAPTAE_WHISPER_MODEL_BASE")
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| GGML_MODEL_BASE.to_string());
+    {
+        Some(custom) => validate_model_base(&custom)?.to_string(),
+        None => GGML_MODEL_BASE.to_string(),
+    };
     Ok(format!("{base}/ggml-{m}.bin"))
 }
 
@@ -557,7 +613,7 @@ impl Core {
                     }
                     let name = e.file_name().to_string_lossy().to_string();
                     let m = name.strip_prefix("ggml-")?.strip_suffix(".bin")?;
-                    (!m.is_empty()).then(|| m.to_string())
+                    valid_model_name(m).ok().map(str::to_string)
                 })
                 .collect();
             out.sort();
@@ -595,21 +651,32 @@ impl Core {
         Ok(())
     }
 
-    /// 纯 Rust 流式下载 whisper.cpp GGML 模型，写入 `.part` 后原子重命名，取消时自动清理半成品。
-    pub async fn download_ggml_model(&self, model: &str, mut on: impl FnMut(f64, f64)) -> Result<PathBuf> {
-        let model = valid_model_name(model)?;
+    /// 纯 Rust 流式下载 whisper.cpp GGML 模型，写入 `.part` 后校验精确字节数与 SHA-256 再原子重命名，取消时自动清理半成品。
+    pub async fn download_ggml_model(&self, model: &str, on: impl FnMut(f64, f64)) -> Result<PathBuf> {
+        let spec = ggml_spec(model)?;
+        let url = ggml_model_url(spec.name)?;
+        self.download_ggml_model_verified(spec.name, &url, spec.size, spec.sha256, on).await
+    }
+
+    async fn download_ggml_model_verified(
+        &self,
+        model: &str,
+        url: &str,
+        expected_size: u64,
+        expected_sha256: &str,
+        mut on: impl FnMut(f64, f64),
+    ) -> Result<PathBuf> {
         let dir = self.ggml_models_dir();
         tokio::fs::create_dir_all(&dir).await?;
         let dest = dir.join(format!("ggml-{model}.bin"));
-        if tokio::fs::metadata(&dest).await.is_ok_and(|m| m.is_file() && m.len() > 0) {
-            let sz = tokio::fs::metadata(&dest).await.map(|m| m.len() as f64).unwrap_or_else(|_| model_est(model));
+        if tokio::fs::metadata(&dest).await.is_ok_and(|m| m.is_file() && m.len() == expected_size) {
+            let sz = expected_size as f64;
             on(sz, sz.max(1.0));
             return Ok(dest);
         }
-        let url = ggml_model_url(model)?;
-        let est = model_est(model);
+        let est = expected_size as f64;
         on(0.0, est);
-        let resp = self.http().get(&url).send().await.map_err(|e| {
+        let resp = self.http().get(url).send().await.map_err(|e| {
             tracing::warn!("下载 GGML 模型连接失败（{url}）：{e}");
             anyhow!(tr!("下载识别模型时连不上网络（huggingface.co），可以稍后再试，或者第一次识别时会自动再下"))
         })?;
@@ -620,15 +687,21 @@ impl Core {
         let part = dir.join(format!("ggml-{model}.bin.part"));
         let _guard = crate::tasks::Scratch::new(&part);
         let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, tokio::fs::File::create(&part).await?);
+        let mut hasher = Sha256::new();
         let mut resp = resp;
-        let mut done = 0.0_f64;
+        let mut done_bytes = 0u64;
         let mut last_report = std::time::Instant::now() - std::time::Duration::from_secs(1);
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
             tracing::warn!("下载 GGML 模型中断（{url}）：{e}");
             anyhow!(tr!("下载识别模型时连不上网络（huggingface.co），可以稍后再试，或者第一次识别时会自动再下"))
         })? {
+            done_bytes = done_bytes.saturating_add(chunk.len() as u64);
+            if done_bytes > expected_size {
+                bail!(tr!("下载识别模型失败：{error}", error = format!("size mismatch: > {expected_size}")));
+            }
+            hasher.update(&chunk);
             file.write_all(&chunk).await?;
-            done += chunk.len() as f64;
+            let done = done_bytes as f64;
             let total = total_hdr.unwrap_or(est).max(done);
             if last_report.elapsed() >= std::time::Duration::from_millis(80) {
                 on(done, total);
@@ -637,19 +710,24 @@ impl Core {
         }
         file.flush().await?;
         drop(file);
-        if done == 0.0 {
-            bail!(tr!("下载识别模型失败：{error}", error = "empty model file"));
+        if done_bytes != expected_size {
+            bail!(tr!("下载识别模型失败：{error}", error = format!("size mismatch: got {done_bytes}, expected {expected_size}")));
+        }
+        let got_sha = hex::encode(hasher.finalize());
+        if got_sha != expected_sha256 {
+            bail!(tr!("下载识别模型失败：{error}", error = format!("sha256 mismatch: got {got_sha}")));
         }
         tokio::fs::rename(&part, &dest).await?;
-        let final_total = total_hdr.unwrap_or(done).max(done);
+        let final_total = expected_size as f64;
         on(final_total, final_total);
-        tracing::info!("GGML 识别模型下载完成：{} ({})", dest.display(), mb(done));
+        tracing::info!("GGML 识别模型下载并校验完成：{} ({})", dest.display(), mb(final_total));
         Ok(dest)
     }
 
     /// 下载识别模型（whisper.cpp 走纯 Rust HTTP 下载 GGML，faster-whisper 走 Python 脚本）。
     /// `on(已下载字节, 总字节)`，总字节在拿到之前用估计值。
     pub async fn download_whisper_model(&self, model: &str, mut on: impl FnMut(f64, f64)) -> Result<()> {
+        let model = valid_model_name(model)?;
         if self.use_whisper_cpp() {
             self.download_ggml_model(model, on).await?;
             return Ok(());
@@ -796,14 +874,18 @@ mod tests {
         assert!(valid_model_name("tiny").is_ok());
         assert!(valid_model_name("large-v3-turbo").is_ok());
         assert!(valid_model_name("../evil").is_err());
-        assert!(valid_model_name("a/b").is_err());
+        assert!(valid_model_name("attacker/evil-whisper").is_err());
+        assert!(valid_model_name("unknown-model").is_err());
         assert!(valid_model_name("").is_err());
+        assert!(validate_model_base("https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main").is_ok());
+        assert!(validate_model_base("http://evil.example.com/models").is_err());
     }
 
     #[tokio::test]
     async fn ggml_download_and_discovery() {
         use axum::{routing::get, Router};
         let payload = vec![0x5Au8; 128 * 1024];
+        let want_sha = hex::encode(Sha256::digest(&payload));
         let payload_srv = payload.clone();
         let app = Router::new().route("/ggml-tiny.bin", get(move || {
             let body = payload_srv.clone();
@@ -824,11 +906,20 @@ mod tests {
         assert!(core.use_whisper_cpp());
         assert!(core.whisper_models().is_empty());
 
-        std::env::set_var("CAPTAE_WHISPER_MODEL_BASE", format!("http://127.0.0.1:{port}"));
+        let url = format!("http://127.0.0.1:{port}/ggml-tiny.bin");
+        // 篡改的 SHA-256 必须被拒绝且不落盘
+        let bad = core
+            .download_ggml_model_verified("tiny", &url, payload.len() as u64, "0000000000000000000000000000000000000000000000000000000000000000", |_, _| {})
+            .await;
+        assert!(bad.is_err());
+        assert!(!core.ggml_model_path("tiny").exists());
+
+        // 匹配字节数与 SHA-256 时落盘成功
         let mut last = (0.0, 0.0);
-        let res = core.download_ggml_model("tiny", |d, t| last = (d, t)).await;
-        std::env::remove_var("CAPTAE_WHISPER_MODEL_BASE");
-        let dest = res.unwrap();
+        let dest = core
+            .download_ggml_model_verified("tiny", &url, payload.len() as u64, &want_sha, |d, t| last = (d, t))
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), payload);
         assert_eq!(last.0 as usize, payload.len());
         assert_eq!(core.whisper_models(), vec!["tiny"]);

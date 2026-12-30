@@ -234,7 +234,7 @@ impl Default for Settings {
             browser: "chrome".into(),
             js_runtime_path: String::new(),
             auto_update: true,
-            app_auto_update: true,
+            app_auto_update: false,
             proxy_mode: "system".into(),
             proxy_url: String::new(),
             cookies_from_browser: String::new(),

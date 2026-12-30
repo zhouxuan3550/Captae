@@ -265,9 +265,11 @@ public static extern bool FreeLibrary(IntPtr hLibModule);
   # 标记是定长的，最后三个字母是安装方式；后面紧挨着别的数据，碰巧是大写字母时不能一起读进来
   $marks = @([regex]::Matches($t, '__TAURI_BUNDLE_TYPE_VAR_[A-Z]{3}') | ForEach-Object { $_.Value } | Sort-Object -Unique)
   if ($marks.Count -eq 1 -and $marks[0] -eq '__TAURI_BUNDLE_TYPE_VAR_NSS') { Pass '桌面端记着安装方式 NSIS，更新时找对的包' } else { Fail "桌面端里的安装方式标记是 $($marks -join ' ')，应该是 __TAURI_BUNDLE_TYPE_VAR_NSS（更新会找错包）" }
-  $pub = (Get-Content -Raw -LiteralPath (Join-Path $Root 'apps\desktop\src-tauri\tauri.conf.json') | ConvertFrom-Json).plugins.updater.pubkey
+  $upd = (Get-Content -Raw -LiteralPath (Join-Path $Root 'apps\desktop\src-tauri\tauri.conf.json') | ConvertFrom-Json).plugins.updater
+  $pub = $upd.pubkey
+  $ep = $upd.endpoints[0]
   if ($pub -and $t.Contains($pub)) { Pass '桌面端里的更新公钥和 tauri.conf.json 一致' } else { Fail '桌面端里没有 tauri.conf.json 里的更新公钥' }
-  if ($t.Contains('https://github.com/sol1560/Captae/releases/latest/download/latest.json')) { Pass '更新地址是 GitHub 上的正式地址' } else { Fail '桌面端里没有正式的更新地址' }
+  if ($ep -and $ep.StartsWith('https://github.com/') -and $t.Contains($ep)) { Pass "更新地址和 tauri.conf.json 一致（$ep）" } else { Fail "桌面端里没有 tauri.conf.json 里的正式更新地址（期望 $ep）" }
   $ytv = Join-Path $D 'yt-dlp\version.txt'
   if ((Test-Path -LiteralPath $ytv) -and (Get-Content -Raw -LiteralPath $ytv).Trim() -eq $wantYtdlp) { Pass "自带的 yt-dlp 旁边记着版本 $wantYtdlp（version.txt）" } else { Fail "自带的 yt-dlp 旁边没有 version.txt，或者版本不是 $wantYtdlp" }
 

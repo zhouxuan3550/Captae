@@ -46,7 +46,7 @@ const PARTS: Record<PartKey, { name: Key | null; plain?: string; about: Key }> =
 };
 const partName = (k: PartKey) => (PARTS[k].name ? t(PARTS[k].name!) : PARTS[k].plain!);
 
-const RELEASES = "https://github.com/sol1560/Captae/releases";
+const RELEASES = "https://github.com/zhouxuan3550/Captae/releases";
 
 export function EngineCard({ s, open }: { s: Settings; open: boolean }) {
   // undefined：还没查；null：后端没有这个命令

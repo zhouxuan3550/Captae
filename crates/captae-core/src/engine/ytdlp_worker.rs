@@ -8,18 +8,22 @@
 //!   与命令行 `yt-dlp -J` 的参数（代理、cookies、js-runtimes、flat-playlist、extractor-args）完全对齐
 //! - 任何启动失败、不支持（例如测试用假脚本）、超时或崩溃均无缝回退到传统子进程模式
 
-use crate::tools::{Tool, Toolbox};
+use crate::tools::{Proc, Tool, Toolbox};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::process::{ChildStdin, ChildStdout};
 
-const MAX_IDLE_PER_EXE: usize = 2;
+const MAX_IDLE_PER_KEY: usize = 2;
 const IDLE_TTL: Duration = Duration::from_secs(300);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(15);
+/// 启动超时（高负载/杀毒扫描）短暂冷却后允许自动恢复；非正常退出（不兼容版本）冷却更久但不永久拉黑
+const TRANSIENT_COOLDOWN: Duration = Duration::from_secs(60);
+const UNSUPPORTED_COOLDOWN: Duration = Duration::from_secs(600);
 
 /// 注入到 `<temp>/captae/yt_dlp_plugins/extractor/captae_worker.py` 的常驻插件。
 /// 注册标准 `CaptaeWorkerIE`（匹配 `captae-worker://boot`），等 yt-dlp 完成模块导入后零网络开销进入 JSON-RPC 循环，
@@ -140,17 +144,98 @@ class CaptaeWorkerIE(InfoExtractor):
         os._exit(0)
 "#;
 
-/// 插件目录：每个进程只落盘一次，复用同一目录。
-static PLUGIN_DIR: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-    let dir = std::env::temp_dir().join(format!("captae-ytdlp-worker-{}", std::process::id()));
-    let mod_dir = dir.join("captae").join("yt_dlp_plugins").join("extractor");
-    std::fs::create_dir_all(&mod_dir).ok()?;
-    std::fs::write(mod_dir.join("captae_worker.py"), WORKER_PLUGIN_PY).ok()?;
-    Some(dir)
-});
+/// 私有插件目录：随机后缀 + 0700 目录 + 0600 原子落盘，避免 `/tmp` 可预测路径劫持。
+static PLUGIN_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(Default::default);
+
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(path)
+}
+
+fn ensure_plugin_dir(tools: &Toolbox) -> Option<PathBuf> {
+    let mut slot = PLUGIN_DIR.lock().unwrap();
+    if let Some(dir) = slot.as_ref() {
+        if dir.join("captae").join("yt_dlp_plugins").join("extractor").join("captae_worker.py").is_file() {
+            return Some(dir.clone());
+        }
+    }
+    let parent = match tools.data_dir.as_ref() {
+        Some(d) => {
+            let work = d.join("work");
+            let _ = std::fs::create_dir_all(&work);
+            if work.is_dir() { work } else { std::env::temp_dir() }
+        }
+        None => std::env::temp_dir(),
+    };
+    let mut root = None;
+    for _ in 0..4 {
+        let token = hex::encode(rand::random::<[u8; 16]>());
+        let cand = parent.join(format!("captae-ytdlp-worker-{}-{token}", std::process::id()));
+        match create_private_dir(&cand) {
+            Ok(()) => {
+                root = Some(cand);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    let root = root?;
+    let p1 = root.join("captae");
+    let p2 = p1.join("yt_dlp_plugins");
+    let p3 = p2.join("extractor");
+    for d in [&p1, &p2, &p3] {
+        if create_private_dir(d).is_err() {
+            let _ = std::fs::remove_dir_all(&root);
+            return None;
+        }
+    }
+    let script = p3.join("captae_worker.py");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let ok = opts.open(&script).and_then(|mut f| f.write_all(WORKER_PLUGIN_PY.as_bytes())).is_ok();
+    if !ok {
+        let _ = std::fs::remove_dir_all(&root);
+        return None;
+    }
+    *slot = Some(root.clone());
+    Some(root)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PoolKey {
+    exe: PathBuf,
+    /// 纳入有效代理配置，防止切换代理后复用到旧代理环境变量的常驻 Worker
+    proxy: String,
+}
+
+impl PoolKey {
+    fn of(tools: &Toolbox, exe: PathBuf) -> Self {
+        let eff = tools.proxy();
+        let proxy = format!(
+            "{}|{}|{}|{}",
+            eff.mode,
+            eff.http.as_deref().unwrap_or(""),
+            eff.https.as_deref().unwrap_or(""),
+            eff.no_proxy.join(","),
+        );
+        Self { exe, proxy }
+    }
+}
 
 struct Worker {
-    child: Child,
+    /// 经由 `tools::spawn` 托管：纳入 `tools::LIVE` 与 Windows Job，Drop 和 `kill_all` 时连同 `deno` 子孙树一并清理
+    child: Proc,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     last_used: Instant,
@@ -162,62 +247,78 @@ impl Worker {
     }
 }
 
-static POOL: LazyLock<Mutex<HashMap<PathBuf, Vec<Worker>>>> = LazyLock::new(Default::default);
-/// 确认不支持常驻插件的 yt-dlp 路径（如单元测试里的假 shell 脚本），避免反复尝试启动
-static UNSUPPORTED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+static POOL: LazyLock<Mutex<HashMap<PoolKey, Vec<Worker>>>> = LazyLock::new(Default::default);
+/// 启动失败/超时冷却表（带 TTL，避免单次超时导致整个进程生命周期永久降级）
+static COOLDOWN: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(Default::default);
 
-fn take_idle(exe: &Path) -> Option<Worker> {
+fn in_cooldown(exe: &Path) -> bool {
+    let mut map = COOLDOWN.lock().unwrap();
+    let now = Instant::now();
+    map.retain(|_, until| *until > now);
+    map.contains_key(exe)
+}
+
+fn mark_cooldown(exe: &Path, dur: Duration) {
+    COOLDOWN.lock().unwrap().insert(exe.to_path_buf(), Instant::now() + dur);
+}
+
+fn take_idle(key: &PoolKey) -> Option<Worker> {
     let mut pool = POOL.lock().unwrap();
-    let list = pool.get_mut(exe)?;
+    let list = pool.get_mut(key)?;
     while let Some(mut w) = list.pop() {
         if w.alive() {
             return Some(w);
         }
-        let _ = w.child.start_kill();
+        // Drop(Proc) 会通过 kill_tree 清理进程树
     }
     None
 }
 
-fn put_idle(exe: PathBuf, mut w: Worker) {
+fn put_idle(key: PoolKey, mut w: Worker) {
     w.last_used = Instant::now();
     let mut pool = POOL.lock().unwrap();
-    let list = pool.entry(exe).or_default();
+    let list = pool.entry(key).or_default();
     list.retain_mut(|x| x.alive());
-    if list.len() < MAX_IDLE_PER_EXE {
+    if list.len() < MAX_IDLE_PER_KEY {
         list.push(w);
-    } else {
-        let _ = w.child.start_kill();
     }
+    // 超过上限时 w 在此 drop，自动 kill_tree
 }
 
 async fn spawn_worker(tools: &Toolbox, exe: &Path) -> Option<Worker> {
-    let plugin_dir = PLUGIN_DIR.as_ref()?;
+    let plugin_dir = ensure_plugin_dir(tools)?;
     let mut c = tools.ytdlp_at(exe);
     c.env("CAPTAE_YTDLP_WORKER", "1")
         .arg("--quiet")
         .arg("--no-warnings")
         .arg("--plugin-dirs")
-        .arg(plugin_dir)
+        .arg(&plugin_dir)
         // 触发 CaptaeWorkerIE._real_extract，零网络请求直接进入常驻循环
         .arg("captae-worker://boot")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let mut child = c.spawn().ok()?;
+    let mut child = crate::tools::spawn(&mut c).ok()?;
     let stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
-    let ok = match tokio::time::timeout(BOOT_TIMEOUT, reader.read_line(&mut line)).await {
-        Ok(Ok(n)) if n > 0 => serde_json::from_str::<Value>(&line).ok().is_some_and(|v| v["ready"].as_bool() == Some(true)),
-        _ => false,
-    };
-    if !ok {
-        let _ = child.start_kill();
-        UNSUPPORTED.lock().unwrap().insert(exe.to_path_buf());
-        return None;
+    match tokio::time::timeout(BOOT_TIMEOUT, reader.read_line(&mut line)).await {
+        Ok(Ok(n)) if n > 0 && serde_json::from_str::<Value>(&line).ok().is_some_and(|v| v["ready"].as_bool() == Some(true)) => {
+            Some(Worker { child, stdin, stdout: reader, last_used: Instant::now() })
+        }
+        Err(_) => {
+            // 启动超时多半由高负载或杀毒扫描导致：短暂冷却后自动恢复，不永久拉黑
+            drop(child);
+            mark_cooldown(exe, TRANSIENT_COOLDOWN);
+            None
+        }
+        Ok(_) => {
+            drop(child);
+            mark_cooldown(exe, UNSUPPORTED_COOLDOWN);
+            None
+        }
     }
-    Some(Worker { child, stdin, stdout: reader, last_used: Instant::now() })
 }
 
 /// 判断可执行文件是否是真实的原生 yt-dlp（Mach-O / ELF / PE）或 Python 入口脚本；
@@ -249,16 +350,17 @@ pub async fn warmup(tools: &Toolbox) {
         return;
     }
     let Ok(exe) = tools.path(Tool::YtDlp) else { return };
-    if !looks_like_ytdlp(&exe) || UNSUPPORTED.lock().unwrap().contains(&exe) {
+    if !looks_like_ytdlp(&exe) || in_cooldown(&exe) {
         return;
     }
-    if let Some(w) = take_idle(&exe) {
-        put_idle(exe, w);
+    let key = PoolKey::of(tools, exe.clone());
+    if let Some(w) = take_idle(&key) {
+        put_idle(key, w);
         return;
     }
     if let Some(w) = spawn_worker(tools, &exe).await {
         tracing::info!("yt-dlp 常驻 Worker 预热就绪：{}", exe.display());
-        put_idle(exe, w);
+        put_idle(key, w);
     }
 }
 
@@ -271,10 +373,11 @@ pub async fn probe(tools: &Toolbox, args: &[String], timeout: Duration) -> Optio
         return None;
     }
     let exe = tools.path(Tool::YtDlp).ok()?;
-    if !looks_like_ytdlp(&exe) || UNSUPPORTED.lock().unwrap().contains(&exe) {
+    if !looks_like_ytdlp(&exe) || in_cooldown(&exe) {
         return None;
     }
-    let mut w = match take_idle(&exe) {
+    let key = PoolKey::of(tools, exe.clone());
+    let mut w = match take_idle(&key) {
         Some(w) => w,
         None => spawn_worker(tools, &exe).await?,
     };
@@ -300,8 +403,8 @@ pub async fn probe(tools: &Toolbox, args: &[String], timeout: Duration) -> Optio
     let line = match io_res {
         Ok(Ok(l)) => l,
         _ => {
-            // 超时或管道异常：直接杀掉该 Worker，不放回池中，避免帧错位
-            let _ = w.child.start_kill();
+            // 超时或管道异常：直接丢弃该 Worker，Proc::drop 会连同 deno 子进程树一并杀掉，不放回池中
+            drop(w);
             return None;
         }
     };
@@ -309,13 +412,13 @@ pub async fn probe(tools: &Toolbox, args: &[String], timeout: Duration) -> Optio
     let resp: Value = match serde_json::from_str(&line) {
         Ok(v) => v,
         Err(_) => {
-            let _ = w.child.start_kill();
+            drop(w);
             return None;
         }
     };
 
     // 通信健康，放回空闲池供下一次复用来消除冷启动
-    put_idle(exe, w);
+    put_idle(key, w);
 
     if resp["ok"].as_bool() == Some(true) {
         Some(Ok(resp["data"].clone()))
@@ -324,15 +427,57 @@ pub async fn probe(tools: &Toolbox, args: &[String], timeout: Duration) -> Optio
     }
 }
 
-/// 关闭并清理池中全部常驻 Worker（进程退出时调用）。
+/// 关闭并清理池中全部常驻 Worker 与临时插件目录（进程退出及 `tools::kill_all` 时调用）。
 pub fn shutdown_all() {
     let mut pool = POOL.lock().unwrap();
-    for (_, mut list) in pool.drain() {
-        for mut w in list.drain(..) {
-            let _ = w.child.start_kill();
-        }
-    }
-    if let Some(dir) = PLUGIN_DIR.as_ref() {
+    // drain 时逐个 drop(Worker) -> Proc::drop -> kill_tree
+    pool.clear();
+    if let Some(dir) = PLUGIN_DIR.lock().unwrap().take() {
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_key_isolates_proxy_settings() {
+        let mut tb1 = Toolbox::default();
+        tb1.proxy_mode = "none".into();
+        let mut tb2 = Toolbox::default();
+        tb2.proxy_mode = "manual".into();
+        tb2.proxy_url = "http://127.0.0.1:7890".into();
+        let exe = PathBuf::from("/usr/local/bin/yt-dlp");
+        assert_ne!(PoolKey::of(&tb1, exe.clone()), PoolKey::of(&tb2, exe));
+    }
+
+    #[test]
+    fn cooldown_expires_instead_of_permanent_ban() {
+        let p = PathBuf::from(format!("/nonexistent/yt-dlp-cooldown-{}", std::process::id()));
+        mark_cooldown(&p, Duration::from_millis(20));
+        assert!(in_cooldown(&p));
+        std::thread::sleep(Duration::from_millis(35));
+        assert!(!in_cooldown(&p));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_dir_is_private_0700_and_script_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut tb = Toolbox::default();
+        tb.data_dir = Some(tmp.path().to_path_buf());
+        // 清理全局槽位，验证在本测试私有 data_dir 下建出随机 0700 目录
+        shutdown_all();
+        let dir = ensure_plugin_dir(&tb).expect("create plugin dir");
+        assert!(dir.starts_with(tmp.path().join("work")));
+        let dmode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dmode, 0o700, "plugin dir mode should be 0700, got {:o}", dmode);
+        let script = dir.join("captae/yt_dlp_plugins/extractor/captae_worker.py");
+        let smode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+        assert_eq!(smode, 0o600, "worker script mode should be 0600, got {:o}", smode);
+        shutdown_all();
+        assert!(!dir.exists());
     }
 }

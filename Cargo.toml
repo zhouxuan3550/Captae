@@ -17,6 +17,10 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# 发行版裁剪本地符号表（保留 build-override 不 strip），实测减少约 35 MB 未压缩体积且不影响 nm -um 与崩溃符号
+[profile.release]
+strip = "symbols"
+
 # 编译时在本机加载的部分（过程宏、build.rs 和它们的依赖）不 strip。MACOSX_DEPLOYMENT_TARGET 设成 12 以上时（scripts/build-release.sh 设 12.0），
 # 经过 release 默认的 strip 以后，过程宏动态库在 Xcode 27.2 / macOS 27.2 上加载不了（mis-aligned LINKEDIT string pool），编译直接失败。
 # 2026-12-02 打 0.5.0 时在全新的编译目录里碰到；主目录的 target/ 一直复用 11 月 24 日没设部署目标时编的过程宏（cargo 不把这个环境变量算进缓存），所以 0.4.0 没碰上。

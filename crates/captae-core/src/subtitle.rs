@@ -995,6 +995,8 @@ async fn whisper_cpp(
 
 /// 本地识别。优先走原生 whisper.cpp（Metal GPU 加速），不可用时回退 Python faster-whisper。
 pub async fn whisper(core: &Core, media: &Path, lang: Option<&str>, model: &str, mut on: impl FnMut(f64)) -> Result<(Vec<Cue>, String)> {
+    // 统一白名单校验，同时阻断 GGML 路径穿越与 Python faster-whisper 任意 HF 仓库注入
+    let model = crate::whisper_setup::valid_model_name(model)?;
     // 模型还没下载：先带进度下完（占前 40%），不然识别会在 0% 停好几分钟
     let split = if core.whisper_model_ready(model) { 0.0 } else { 0.4 };
     if split > 0.0 {

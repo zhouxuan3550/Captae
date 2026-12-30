@@ -988,6 +988,7 @@ pub fn quitting() -> bool {
 /// 调了它就算开始退出（`quitting`）：之后被结束的下载不记成失败
 pub fn kill_all() {
     QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::engine::ytdlp_worker::shutdown_all();
     let pids: Vec<u32> = LIVE.lock().unwrap().iter().copied().collect();
     for p in pids {
         kill_tree(p);
