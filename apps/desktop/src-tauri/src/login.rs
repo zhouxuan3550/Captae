@@ -199,21 +199,12 @@ fn unload_pages(app: &AppHandle) {
     }
 }
 
-fn login_theme(app: &AppHandle) -> String {
-    app.try_state::<crate::App>().map(|a| a.core.settings().theme).unwrap_or_default()
-}
-
-fn login_bg(dark: bool) -> tauri::window::Color {
-    if dark { tauri::window::Color(30, 30, 33, 255) } else { tauri::window::Color(246, 246, 246, 255) }
-}
-
-fn bar_state(app: &AppHandle, s: &Session) -> Value {
+fn bar_state(s: &Session) -> Value {
     json!({
         "kind": s.kind, "site": s.key, "name": login::key_name(&s.key), "host": s.host, "secure": s.secure,
         "waiting": s.jobs.len(),
-        // 工具条用和主界面一样的语言和外观
+        // 工具条用和主界面一样的语言
         "lang": captae_core::i18n::current().code(),
-        "theme": login_theme(app),
         // 有登录规则的网站：登录好会自己关窗
         "auto": s.kind == Kind::Login && login::site_by_id(&s.key).is_some(),
         // 在浏览器里登录（验证没有：验证结果和 User-Agent、TLS 指纹绑在一起，浏览器里的拿回来用不了）
@@ -229,32 +220,7 @@ fn bar_state(app: &AppHandle, s: &Session) -> Value {
 /// 工具条的状态推过去（工具条页面加载好以前推不到，它自己会调 login_bar_state 来取）
 fn push_bar(app: &AppHandle, s: &Session) {
     if let Some(w) = app.get_webview(BAR) {
-        let _ = w.eval(&format!("window.captaeLoginBar&&window.captaeLoginBar({})", bar_state(app, s)));
-    }
-}
-
-/// 主界面改了外观设置时，把已经打开的登录窗口一起换过来
-pub fn apply_theme(app: &AppHandle, theme: &str) {
-    let want = crate::parse_theme(theme);
-    if let Some(win) = app.get_window(WINDOW) {
-        let _ = win.set_theme(want);
-        let dark = match want {
-            Some(tauri::Theme::Dark) => true,
-            Some(tauri::Theme::Light) => false,
-            None => matches!(win.theme(), Ok(tauri::Theme::Dark)),
-            _ => false,
-        };
-        let bg = login_bg(dark);
-        let _ = win.set_background_color(Some(bg));
-        if let Some(bar) = app.get_webview(BAR) {
-            let _ = bar.set_background_color(Some(bg));
-        }
-    }
-    if let Some(st) = app.try_state::<Login>() {
-        let cur = st.cur.lock().unwrap();
-        if let Some(s) = cur.as_ref() {
-            push_bar(app, s);
-        }
+        let _ = w.eval(&format!("window.captaeLoginBar&&window.captaeLoginBar({})", bar_state(s)));
     }
 }
 
@@ -683,7 +649,7 @@ fn login_marks(key: &str, cookies: &[Cookie]) -> Vec<String> {
     let now = now_secs();
     let mut v: Vec<String> = cookies
         .iter()
-        .filter(|c| site.login_cookies.contains(&c.name.as_str()) && !c.value.is_empty() && !c.expired(now) && site.domains.iter().any(|d| login::host_under(c.bare_domain(), d)))
+        .filter(|c| login::is_login_cookie(site, c, now))
         .map(|c| format!("{}={}", c.name, c.value))
         .collect();
     v.sort();
@@ -997,15 +963,7 @@ fn show(app: &AppHandle, s: &Session, target: &str) -> R<()> {
         }
         return Ok(());
     }
-    let pref = login_theme(app);
-    let want = crate::parse_theme(&pref);
-    let dark = match want {
-        Some(tauri::Theme::Dark) => true,
-        Some(tauri::Theme::Light) => false,
-        None => app.get_webview_window("main").and_then(|w| w.theme().ok()) == Some(tauri::Theme::Dark),
-        _ => false,
-    };
-    let bg = login_bg(dark);
+    let bg = crate::theme::login_background();
     #[allow(unused_mut)]
     let mut wb = tauri::window::WindowBuilder::new(app, WINDOW)
         .title(title_of(s))
@@ -1014,7 +972,8 @@ fn show(app: &AppHandle, s: &Session, target: &str) -> R<()> {
         .min_inner_size(560.0, 520.0)
         .center()
         .visible(false)
-        .theme(want)
+        // Windows 上外观按窗口算，新开的窗口要自己带上（theme.rs）
+        .theme(app.try_state::<crate::App>().and_then(|a| crate::theme::picked(&a.core.settings())))
         .background_color(bg);
     // 开发调试：台前调度开着时，从终端启动的开发版拿不到前台，窗口缩在侧边条里截不了图；实测时设 CAPTAE_TEST_ONTOP 让窗口浮在最上面
     #[cfg(debug_assertions)]
@@ -1383,7 +1342,7 @@ impl captae_core::ops::login::LoginJar for DesktopJar {
 pub fn login_bar_state(app: AppHandle) -> Value {
     let st = app.state::<Login>();
     let cur = st.cur.lock().unwrap();
-    cur.as_ref().map(|s| bar_state(&app, s)).unwrap_or(Value::Null)
+    cur.as_ref().map(bar_state).unwrap_or(Value::Null)
 }
 
 /// 「完成」：有登录规则的网站看一眼登录 cookie 在不在（在 = 登录了，不在 = 当成验证过），然后重试等着的任务、关窗

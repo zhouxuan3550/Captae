@@ -13,7 +13,6 @@
 import { createSaves, sizeOf } from './lib/saves.js';
 import { classify, parseM3U8, pageSite, canonicalPage, fileName, mediaLinkIn, clock, estBytes, listCreds, variantCreds, isInternalHost, refererFor, scrambledHls, MAX_LIST_BYTES } from './lib/sniff.js';
 import { tr, tAny, setLang, lang, parseLang, browserLang } from './lib/i18n.js';
-import { synToken, normalize, imageUrls, bigUrl } from './lib/xcard.js';
 import { createCloner } from './lib/clone.js';
 import { createServer, isSrvJob, pickDest } from './lib/server.js';
 import { DEF, settingsPatch } from './lib/settings.js';
@@ -41,21 +40,6 @@ async function syncLang(code) {
   broadcastSettings();
   // 工具栏图标的提示也换成新的语言（不等下一次刷新）
   for (const tab of await chrome.tabs.query({})) badge(tab.id);
-}
-
-/* 界面外观：跟 Captae 设置里的 theme（''/system 跟随系统、light 浅色、dark 深色），供工具栏面板、ai.html、login.html 读取 */
-let currentTheme = '';
-const parseTheme = t => (t === 'light' || t === 'dark' ? t : '');
-const themeReady = (async () => {
-  const { theme } = await chrome.storage.local.get('theme');
-  currentTheme = parseTheme(theme);
-})();
-async function syncTheme(code) {
-  await themeReady;
-  const next = parseTheme(code);
-  if (next === currentTheme) return;
-  currentTheme = next;
-  await chrome.storage.local.set({ theme: next });
 }
 
 const HOST = 'app.captae.bridge';
@@ -421,8 +405,7 @@ async function connState() {
     const h = await native('hello', { version: VERSION, browser: browserName(), caps: ['login'] }, 10000);
     r = { conn: h.app ? 'ok' : 'off', clipboardApp: !!h.clipboard, hostVersion: h.version || '', appVersion: h.appVersion || '' };
     syncLang(h.lang).catch(() => {});
-    syncTheme(h.theme).catch(() => {});
-    followApp(h.appVersion || h.version || '').catch(() => {});
+    followApp(h.appVersion || h.version || '', !!h.app).catch(() => {});
   } catch (e) {
     if (e.code === 'HOST_MISSING') r = { conn: 'nohost' };
     else if (e.code === 'HOST_BROKEN') r = { conn: 'broken', reason: e.reason || connReason };
@@ -440,10 +423,17 @@ function newerVersion(a, b) {
   return false;
 }
 
-/* Captae 更新以后插件跟着换（docs/DESIGN.md 第 15 节）：插件是「加载已解压」装的，文件夹在 Captae 的安装包里，
- * Captae 换成新版以后文件夹里已经是新文件，但浏览器里跑的还是旧代码。Captae 比插件新时从文件夹重新加载一次；
- * 同一个版本只试一次：重新加载以后还是旧的（从别的文件夹装的），记下 stale，工具栏面板里说明怎么更新 */
-async function followApp(appVersion) {
+/* 插件文件夹里现在是哪一版。「加载已解压」的插件，浏览器每次都从磁盘读文件，所以跑着旧代码也能看到新的 manifest.json；读不到（正在换）为空 */
+async function diskVersion() {
+  try { return (await (await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })).json()).version || ''; } catch { return ''; }
+}
+
+/* Captae 更新以后插件跟着换（docs/DESIGN.md 第 15 节）：插件是「加载已解压」装的，Captae 换成新版以后浏览器里跑的还是旧代码。
+ * Captae 比插件新、文件夹里也已经是新文件时重新加载一次；同一个版本只试一次。
+ * 文件夹在安装包里的（Windows、deb、以前从 .app 里装的），换了新版马上就是新的；拷出来的那份（macOS、AppImage）要等新版 Captae 打开才更新，
+ * 所以先看文件夹里是哪一版，不然没打开 Captae 时提前重新加载，读到的还是旧文件，这一版也不再试了（2026-12-28 在 macOS 虚拟机里测到）。
+ * Captae 开着（running）而文件夹里还是旧的：插件是从别的文件夹装的，记下 stale，工具栏面板里说明怎么更新 */
+async function followApp(appVersion, running) {
   const { reloadedFor } = await chrome.storage.local.get('reloadedFor');
   // 已经换到这一版（或更新的）了：记号不要了。不然装回旧版的 Captae 再更新一次，碰上同一个版本号就不再重新加载
   if (reloadedFor && !newerVersion(reloadedFor, VERSION)) await chrome.storage.local.remove('reloadedFor');
@@ -452,12 +442,12 @@ async function followApp(appVersion) {
     return;
   }
   const self = chrome.management && chrome.management.getSelf ? await chrome.management.getSelf().catch(() => null) : null;
-  if (self && self.installType === 'development' && reloadedFor !== appVersion) {
+  if (self && self.installType === 'development' && reloadedFor !== appVersion && newerVersion(await diskVersion(), VERSION)) {
     await chrome.storage.local.set({ reloadedFor: appVersion });
     chrome.runtime.reload();
     return;
   }
-  await chrome.storage.local.set({ stale: appVersion });
+  if (running) await chrome.storage.local.set({ stale: appVersion });
 }
 
 /* 浏览器开着就每分钟打一次招呼：桌面端据此显示「插件已连上」，工具栏图标也跟着变 */
@@ -1083,11 +1073,8 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       case 'settings': await chrome.storage.local.set(settingsPatch(m.patch)); broadcastSettings(); return settings();
       case 'get-settings': return settings();
       case 'lang': await langReady; return lang();
-      case 'theme': await themeReady; return currentTheme;
       // 网页里复制了东西：是视频链接就让宿主记下来（不弹任何东西；1 分钟内打开 Captae 时它来问，见 content.js 末尾）
-      // X 帖子做成图片：帖子数据和卡片里的图片（lib/xcard.js）
-      case 'x-post': return xPost(m.id);
-      // 文章存成 Markdown 时下载配图：后台取不受网页跨域的限制
+      // X 帖子做成图片、文章存成 Markdown 时取头像和配图：后台取不受网页跨域的限制
       case 'fetch-data': if (!pageMayFetch(m.url, sender)) throw new Error('bad url'); return fetchData(m.url, sender);
       // 存网页：读不了 cssRules 的跨域样式表取原文（lib/snapshot.js）
       case 'fetch-text': if (!pageMayFetch(m.url, sender)) throw new Error('bad url'); return fetchText(m.url, sender);
@@ -1256,28 +1243,6 @@ async function fetchData(url, sender) {
 }
 /** 网址 → 文字（存网页取跨域样式表用）。不带 cookie、不带来源，和 fetchData 一样 */
 const fetchText = async (url, sender) => (await readBytes(await fetchFor(url, sender), 20e6)).text();
-/** 一条帖子：X 给网页嵌入帖子用的公开接口（不用登录），图片一起取成 data URL。
- *  读不到（删了、私密账号、被限制）时 code 是 X_UNAVAILABLE */
-async function xPost(id) {
-  if (!/^\d{5,25}$/.test(String(id || ''))) throw new Error('bad id');
-  const r = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&lang=en&token=${synToken(id)}`, { credentials: 'omit' }).catch(() => null);
-  if (!r) throw Object.assign(new Error(tr('连不上 X')), { code: 'X_OFFLINE' });
-  const p = normalize(r.ok ? await r.json().catch(() => null) : null);
-  if (!p) throw Object.assign(new Error(tr('读不到这条帖子')), { code: 'X_UNAVAILABLE' });
-  const urls = imageUrls(p);
-  const imgs = {};
-  // 超过 4 张时格子小，配图取 medium（最长边 1200）就够画；20 张都取 large（2048）时这一条消息可能有几十 MB，插件消息有上限
-  const big = p.media.length > 4 ? u => bigUrl(u).replace(/([?&]name=)large\b/, '$1medium') : bigUrl;
-  let next = 0;
-  const worker = async () => {
-    while (next < urls.length) {
-      const u = urls[next++];
-      imgs[u] = await fetchData(big(u)).catch(() => fetchData(u)).catch(() => '');
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(6, urls.length) }, worker));
-  return { post: p, imgs };
-}
 
 async function broadcastSettings() {
   const s = await settings();
@@ -1294,7 +1259,9 @@ async function menus() {
   const X = ['*://x.com/*/status/*', '*://twitter.com/*/status/*', '*://mobile.x.com/*/status/*'];
   chrome.contextMenus.create({ id: 'captae-ximg', title: tr('把这条帖子做成图片'), contexts: ['link'], targetUrlPatterns: X });
   chrome.contextMenus.create({ id: 'captae-ximg-page', title: tr('把这条帖子做成图片'), contexts: ['page'], documentUrlPatterns: X });
-  chrome.contextMenus.create({ id: 'captae-md', title: tr('把这篇文章存成 Markdown'), contexts: ['page'], documentUrlPatterns: ['http://*/*', 'https://*/*'] });
+  // X 帖子的链接上存那条帖子；网页上存文章，X 上存点的那条帖子（content.js 的 saveFromMenu）
+  chrome.contextMenus.create({ id: 'captae-md-post', title: tr('存成 Markdown'), contexts: ['link'], documentUrlPatterns: ['*://x.com/*', '*://twitter.com/*', '*://mobile.x.com/*'], targetUrlPatterns: X });
+  chrome.contextMenus.create({ id: 'captae-md', title: tr('存成 Markdown'), contexts: ['page'], documentUrlPatterns: ['http://*/*', 'https://*/*'] });
   chrome.contextMenus.create({ id: 'captae-page', title: tr('把这个网页存下来'), contexts: ['page'], documentUrlPatterns: ['http://*/*', 'https://*/*'] });
   chrome.contextMenus.create({ id: 'captae-clone', title: tr('复刻整站…'), contexts: ['page'], documentUrlPatterns: ['http://*/*', 'https://*/*'] });
 }
@@ -1308,7 +1275,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     chrome.tabs.sendMessage(tab.id, { t: 'ctx-ximg', url: info.linkUrl || info.pageUrl }).catch(() => {});
     return;
   }
-  if (info.menuItemId === 'captae-md') { chrome.tabs.sendMessage(tab.id, { t: 'ctx-md' }).catch(() => {}); return; }
+  if (info.menuItemId === 'captae-md' || info.menuItemId === 'captae-md-post') { chrome.tabs.sendMessage(tab.id, { t: 'ctx-md', url: info.linkUrl || '' }).catch(() => {}); return; }
   if (info.menuItemId === 'captae-page') { chrome.tabs.sendMessage(tab.id, { t: 'ctx-page' }).catch(() => {}); return; }
   if (info.menuItemId === 'captae-clone') { chrome.tabs.sendMessage(tab.id, { t: 'ctx-clone' }).catch(() => {}); return; }
   let url = info.srcUrl || info.linkUrl || info.pageUrl;

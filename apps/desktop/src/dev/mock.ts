@@ -20,6 +20,7 @@
 //   &tour         官网「桌面」演示用（src/site/desk.tsx）：下载快 10 倍（312 MB 约 5 秒）、读取 1.4 秒；YouTube 链接读到以后让人挑清晰度；
 //                 官网用 postMessage({ captaeDemo: "clipboard", url }) 告诉它「刚复制了链接」，它照真后端那样弹出剪贴板提示
 //   &lang=en      界面换成这种语言（en、zh-TW、ja、ko、de、es、fr），演示数据也跟着换（mock-i18n.ts；不带就是中文，截图照旧）
+//   &theme=dark    深色外观（system 跟随系统）；不带一律浅色，官网里嵌的演示和截图不受看的人的系统影响
 //   #/login-bar    登录窗口里的工具条（&bar=verify 人机验证、&bar=insecure 没加密的网页、&bar=other 没有登录规则的网站、
 //                  &bar=browser 在浏览器里登录中、&bar=browser-other 没有登录规则的网站在浏览器里登录中、&bar=noext 浏览器里的插件没连上）
 // 带 &still 时先清掉界面偏好（localStorage 里 captae3: 开头的），每张截图都从同一个状态开始。
@@ -122,7 +123,6 @@ const SETTINGS: Settings = {
   proxyMode: "system",
   proxyUrl: "",
   cookiesFromBrowser: "",
-  theme: q.get("theme") || "",
 };
 
 /* ---------------- 登录（第二阶段，命令和字段照 src-tauri/src/login.rs） ---------------- */
@@ -651,6 +651,8 @@ export function createMock() {
       ...SETTINGS,
       cookiesFromBrowser: q.get("browser") ?? "",
       language: q.get("lang") ?? "",
+      // &theme=dark / system：不带就是浅色（lib/theme.ts 的 mockTheme）
+      theme: q.get("theme") === "system" ? "" : q.get("theme") === "dark" ? "dark" : "light",
       // &proxy=socks：手动填了一个带用户名密码的 socks 代理（设置 › 代理多一句说明）
       ...(q.get("proxy") === "socks" ? { proxyMode: "manual" as const, proxyUrl: "socks5://sol:secret@127.0.0.1:1080" } : {}),
     },
@@ -1074,7 +1076,7 @@ export function createMock() {
       }
       return { sites: sites.map((x) => ({ ...x, name: SITE_NAME[x.site] })), others: 23, expired: 4, retried: 0 };
     },
-    login_bar_state: () => ({ ...demoBar(), lang: q.get("lang") || "zh-CN", theme: q.get("theme") || "" }),
+    login_bar_state: () => ({ ...demoBar(), lang: q.get("lang") || "zh-CN" }),
     login_done: () => undefined,
     login_cancel: () => undefined,
     login_browser: () => undefined,

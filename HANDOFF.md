@@ -4,6 +4,7 @@
 2026-12-05 补了 1.0 这一轮：七块的开发都合在本地分支 `rc/1.0` 上，**还没发版、没推送**，见「1.0（2026-12-03 — 12-05…）」那一节。
 2026-12-08 补了「加入 Apple Music」和 1.0 候选版发版前的审查：都在本地分支 `apple-music` 上（从 `rc/1.0` 开出、比它多 44 个提交），**同样没发版、没推送、版本号没改**，见「加入 Apple Music，和 1.0 候选版发版前的审查」那一节。
 2026-12-17 起修 issue、推迟手机版、修安全扫描的 23 条、准备发 1.0：都在 `release-1.0`（从 `apple-music` 开出，1.0 从这个分支发），12-26 发布了 v1.0.0，12-27 加了入群邀请、修了两个问题以后**原地覆盖了一次**（版本号还是 1.0.0），见「修 issue、推迟手机版、准备发 1.0」那一节，以它为准。
+2026-12-29 把 PR #34 到 #40 合到一起测过，发 1.1.0，见「1.1.0 发版前的合并、测试和修复」那一节。
 下面是真实状态：做了什么、怎么构建和测试、测到什么程度、还有什么没做。
 设计和架构看 `docs/DESIGN.md`，界面规范看 `docs/design/README.md`，动效看 `docs/MOTION.md`，多语言看 `docs/I18N.md`，自己部署看 `docs/DEPLOY.md`，许可证看 `docs/LICENSING.md` 和 `THIRD_PARTY_NOTICES.md`。
 
@@ -779,6 +780,74 @@ Linux r1 做完了：U8、V2、V4 没过，S1 做不了，其余必测都过（K
 - CLA 检查（`.github/workflows/cla.yml`）从 2026-12-03 起对外来的 PR 都没启动（`startup_failure`），原因没查（12-27 提了一张单独的任务）：合别人的 PR 之前要手动确认对方签过。
 - 官网重新部署前要改掉 `src/site/copy.ts` 里「电脑和手机都能用」。
 
+### 1.0.0 以后（跟 1.1.0 一起发）
+
+- 2026-12-28 用户群里报的：macOS 上「加载已解压」选不中插件文件夹，它在 Captae.app 里面，选文件夹的窗口里 .app 是灰的。改成拷一份到「影片 › Captae」的 `Captae Extension`（DESIGN 15.4）。
+  单元测试在 macOS、Linux 上都过。在 Devin 的 macOS 26 虚拟机（arm64、Chrome 154）里拿 95178f9 编的 App 点过一遍：选文件夹、从访达拖进去、从 1.0.0 换过来、上手引导都正常，插件都连上了。
+  那次测出 `followApp` 的一个老毛病（AppImage 也有）：换了新版、Captae 还没打开时，插件拿宿主的版本当成 Captae 已经更新，重新加载到旧文件，这一版就不再试，要手动点「重新加载」。改成先看文件夹里的 `manifest.json` 是不是新版，是才重新加载；用假宿主加 Chromium 对比过。
+  525ef56 在虚拟机里复测：Captae 没开时等 3 分钟不动，打开以后不到 1 分钟自己换到新版；上手引导里从访达拖进 Chrome、Edge 都装得上、连得上；从 .app 里直接拖也装得上，所以没拷成时也叫人拖。
+  1.0.0 的插件里还是老代码，照群里的 `ditto` 办法装的人更新时碰上了，要手动点一次「重新加载」。
+  没测到：Intel 芯片、macOS 15；群友粘贴 .app 里的位置以后窗口自己关掉，虚拟机里没重现（能装上），原因还是没查实。
+
+## 1.0.0 之后：X 图片右键、Instagram 图片帖（2026-12-28，1.1.0）
+
+- X 图片右键「用 Captae 下载」原来存成只有一帧的 mp4，现在存成原图（DESIGN 4 节「理顺链接」那一段）。改在核心库，桌面端要发新版才有。
+- Instagram 图片帖有了下载按钮（DESIGN 第 8 节「Instagram 图片帖」）。只改了插件。
+- 测过：核心库和插件的单元测试；命令行下真的 X 图片；登录了的 Instagram 真页面上核对了接口、轮播序号和弹窗的容器；完整的点按钮到存盘只在模拟页上走过（真的 Instagram 图片）。
+  **改过的插件没有装进登录了 Instagram 的浏览器里点过**。
+- 没做：工具栏面板不列 X、Instagram 的图片；粘帖子链接下不了这两家的图片帖。
+
+## 1.0.0 之后：Threads（2026-12-29，1.1.0）
+
+- 粘 Threads 帖子链接能下视频和图片（核心库 `sites/threads.rs`，DESIGN 4.0），桌面端要发新版才有；网页上帖子的操作栏里有下载按钮（插件 `lib/sites/threads.js`，DESIGN 第 8 节）。
+- 测过（都没登录）：命令行真的下了一个视频、一条 3 张图的、一条图片视频混着的；插件装进测试用的 Chromium，在真的帖子页、个人主页上看了按钮位置，点按钮存下了 3 张原图，
+  视频和混着的帖子菜单能读出清晰度、对得上是哪一个（浅色、深色网页都看了）。
+- **没测到**：登录以后的首页信息流、点开大图的查看器、作者不公开的帖子。视频从插件的菜单一路下到桌面端，1.1.0 发版前在 Linux、Windows 真窗口上走通了。
+- 没做：个人主页批量下；动图（GIPHY）；工具栏面板不列 Threads 的图片。
+
+## 深色外观（2026-12-29，1.1.0）
+
+用户 2026-12-29：「还有个需求暗黑模式」。设置 › 通用多一行「外观」：跟随系统（默认）/ 浅色 / 深色，桌面端、网页版都有，插件面板跟着系统。做法见 DESIGN 9.5，颜色和写法见 `docs/design/README.md` 第 2 节「深色」。
+
+- 默认跟随系统：系统开着深色的老用户，更新以后打开就是深色的。1.1.0 的更新说明和中英 README 都写了。
+- 看过的：演示构建里各页、弹窗、菜单、播放器、剪辑、网页版、插件面板逐张看了深色截图；浅色和改之前逐像素比，17 个画面里 11 个一样，其余只有设置多出来的那一行和零星几个像素。
+  Linux 真窗口（Xvfb、WebKitGTK）跑了选深色、选浅色、跟随深色的系统三种，窗口露出来的第一帧就是对的颜色。
+- macOS、Windows 的真窗口 1.1.0 发版前看过了，见下一节。
+- 没做的：插件注入网页的按钮和卡片、官网、手机 App。`screenshots/` 里的截图还是浅色的，没换。
+
+## 1.1.0 发版前的合并、测试和修复（2026-12-29，分支 `claude/project-thread-09o581`，PR #41）
+
+用户 2026-12-29：「把所有更新都 check 一次，e2e，bug check……之后出 release」。PR #34 到 #40 合到一起测，再进 `main`。外部贡献的 PR #22 不在这一版里。
+
+合的时候和测的时候改的：
+
+- 依赖：zbus 5.19.1（RUSTSEC-2026-0724）、field-offset 0.3.8（0.3.6 被撤回）。
+- X「做成图片」读不到帖子：X 的接口不让未登录的后台读了，改成读网页上显示的帖子（`lib/xcard.js` 的 `readCard`）。在用户登录了的 X 上 9 种帖子都出图了；动图、投票、「复制图片」没测。
+- 宽或高是单数的视频（853×480）剪一段、转换时 libx264 直接失败：重新编码前裁掉一行（`ffmpeg.rs` 的 `even_size`）。1.0.0 就有。
+- Windows、Linux 播放器全屏时顶上留着标题栏那一条的底色（`player.css`）。1.0.0 就有。
+- Windows 上「浏览器插件」页给的文件夹路径带 `\\?\` 前缀，粘进浏览器的选文件夹窗口认不出来（`main.rs` 的 `plain_path`）。1.0.0 就有。
+- Instagram 图片视频混着的帖子：看图片时鼠标移到作者栏，会冒出旁边那条没露出来的视频的按钮（`content.js` 的 `clippedAway`）。#37 带进来的，没发出去过。
+- 同一处还有两个小的：X 上鼠标停在引用帖上做图，只有引用那条，现在是外面整条；轮播翻走再翻回视频，按钮不出来（`showBox` 里重新量一次位置）。
+- 取消正在下的 M3U8 时整个 Captae 退出（`queue.rs` 的 `JobHandle::snapshot`）：任务已经从列表拿掉，正在下分片的线程又来问它，握着队列的锁 `expect`，锁坏掉，界面线程下一次读队列就中止。1.0.0 就有，三个系统都会，分片下得越快越容易碰上。现在问得到拿掉那一刻的样子；真停下来以后再清一次中间目录（`sweep_cancelled`）。改前随机时间取消 0.1 秒就崩，改后连着取消 600 次没事、不留文件。
+- macOS 跟随系统、中途换了深浅色以后，打开预览或者播放器，窗口边上和侧边栏露出旧颜色：tao 的 `ThemeChanged` 会漏，改成页面定下外观时告诉窗口（`theme.rs` 的 `theme_shown`）。#40 带进来的。
+- 审查机器人提的里面对的几处：引用框里的长帖做图只有开头；取消录直播时 Windows 上要多等一会儿文件才放开；X 图片旧地址的 avif、gif。
+
+测了什么：
+
+- 自动测试：核心库、桌面端、服务器、插件（52 条）、语言检查、`cargo deny`，GitHub 的 CI。
+- **Linux 真窗口**（容器，Xvfb）：首次启动、Threads 视频和图片、X 右键存图、直链、暂停继续、取消不留残留（直链、M3U8）、转 MP4 / MP3、快速剪、精确剪、播放器和全屏、深浅色。
+- **Windows 真机器**（GitHub Actions，Server 2025，用打好的安装程序）：装 1.0.0、下一条、覆盖装 1.1.0、更新说明、素材还在、命令行、深浅色三档（跟随系统来回切）、插件从 Threads 一路下到桌面端、卸载。最后又测了播放器、全屏（顶上没有那条边）、全屏时换外观、取消直链和 M3U8、插件文件夹路径。登录窗口没看过。
+- **macOS 真窗口**（GitHub Actions，macOS 26，调试版）：深色、浅色系统启动没有闪一下别的颜色、三档外观、登录窗口、右键菜单、窄窗口。播放器全屏时换外观一直是黑的，退出后底色是新的。「减少透明度」没看过。
+- **维护者的 Mac**（访客状态，没登录；另外用 T3 演练过一次打包，`check-bundle` 过了）：小红书视频和图文（图文要有访客 Cookie）、抖音视频和图集、YouTube、B 站、X 图片、Instagram 单图和多图。脚本和截图在维护者本机 `work/verify-1.1.0/`。
+
+没修：macOS 上 853×480 这样的视频，播放器从全屏退出来以后画面右边有一条 1 像素的黑线（画面框和视频比例差不到一个像素，浅色下看得出来），没和 1.0.0 对比过。
+
+没测到：Windows 的登录窗口；macOS 的「减少透明度」；真的 Intel Mac 上的播放器和登录窗口；登录了的 Instagram、小红书、Threads；GitHub 的机器上 YouTube、B 站（机房 IP 被拦）。
+
+在 GitHub 的机器上测真窗口的办法（脚本测完删了，要看翻这个分支的历史 `.github/e2e-tmp/`）：
+Windows 用策略 `HKCU\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments` 打开调试端口，Playwright 连上去以后要 `page.emulateMedia({ colorScheme: null })`，不然一直是浅色；
+macOS 用调试版的 `CAPTAE_HOME/data/eval.js` 执行网页脚本，libmpv 和附带程序取自上一版的 dmg，系统外观用私有框架 SkyLight 切。
+
 ## 目录
 
 ```
@@ -894,7 +963,7 @@ scripts/render-dmg-background.sh              # 改了安装包窗口的背景�
 - 多语言的小缺口：后端已经生成的文字（下载记录、错误说法、任务标题、通知）按生成那一刻的语言，换语言以后旧的不变；换语言时正显示的提示条会消失（界面整个重新挂一次）；
   macOS 菜单栏里系统自己加的几项（开始听写、表情与符号）跟系统给 Captae 选的语言，在 Captae 里另选语言时不跟着换。手机端（`apps/ios`、`apps/android`）的界面文字不在这次范围里。
 - 自己从源码打、没有 Developer ID 证书的包没有公证：第一次打开要到「系统设置 › 隐私与安全性」点「仍要打开」。正式发布的包签名、公证见上面「打包」。
-- macOS 只打了 Apple Silicon 的包，Intel Mac 没做。Windows、Linux 见上面「Windows / Linux 版」。Firefox 不做。
+- macOS 到 1.0.0 只有 Apple Silicon 的包。Intel 版的打包流程 2026-12-28 做好了（没有搜画面，做法见 DESIGN 第 12 节），从下一个版本起发。同一天在 GitHub 的 Intel 机器上编过一遍（运行 52326654519，1.0.0 的代码），dmg 207.3 MB，`check-bundle.sh` 全过；签名、公证那一段（`release-macos-intel.sh`）还没真的走过，第一次发之前先演练。Windows、Linux 见上面「Windows / Linux 版」。Firefox 不做。
 - 附带的 aria2c 由 `scripts/fetch-sidecars.sh` 从官方源码包编（和 Linux 版同一组源码包，按 `fetch-sidecars.sh` 的 `MACOS_MIN` 编：0.4.0、0.5.0 是 macOS 12.0，1.0 起是 12.3；需要 `brew install pkg-config`）；0.3.0 及以前拷的是 Homebrew 版，只能在 macOS 26 以上运行（issue #3）。ffmpeg 来自 ffmpeg.martin-riedl.de（带 libass；Homebrew 的 ffmpeg 没有 libass）。
 - GPL 源码（2026-11-26 定）：每个版本的 Release 页附上 FFmpeg、aria2、yt-dlp 对应版本的源码包，`licenses/README.md` 里「三年内可索取」的书面承诺也保留，兜底 FFmpeg 静态链接的各个库。
 - 打赏入口没加。CI 在 `.github/workflows/`：`ci.yml`（核心库测试、界面类型检查、词表、插件面板产物）、`release-winlinux.yml`（手动运行，打 Windows / Linux 包并挂到 Release）、`cla.yml`（贡献者协议）。
@@ -958,7 +1027,7 @@ scripts/render-dmg-background.sh              # 改了安装包窗口的背景�
   9 个源码包、SHA256SUMS.txt，共 20 个文件；服务器镜像 `ghcr.io/sol1560/captae-server`）。打包、测试、为什么换过，见上面「发布第一段」「发布第二段和覆盖」，过程记在维护者本机 `work/release-1.0/PLAN.md`。
 - 1.0 起在本地分支 `release-1.0` 上开发，它和公开仓库的 `main` 是同一个提交，推送用 `git push origin release-1.0:main`（`public-main`、`rc/1.0`、`apple-music` 都是 1.0 以前的，不再用）。旧历史在本地 `round3` 等分支和远端 `archive`（`Captae-archive`），不要推到公开仓库。
 - 发新版（1.0 多出来的步骤和先后见「1.0 发版的顺序」）：先写这一版的更新说明 `apps/desktop/release-notes/<版本>.json`（8 种语言，应用里更新前后都显示它，发版脚本没有它就停）→ 改四处版本号 → macOS 用 `scripts/build-release.sh`（也打出应用内更新用的 `.app.tar.gz` 和签名）→ 推标签、建草稿 Release 传 dmg 和源码包 → 手动运行 `release-winlinux.yml`（填标签、勾上传）
-  → `scripts/release-sign-updates.sh <标签>`（签 Windows / Linux 的更新签名、生成 `latest.json`、补 `SHA256SUMS.txt`，见 DESIGN 15.6）→ 发布。点「发布」那一刻，装着 0.3.0 以后版本的用户就会收到更新。
+  → `scripts/release-macos-intel.sh <标签>`（取 Intel 版回来签名、公证，打好的 `_x64.dmg` 也传到草稿上）→ `scripts/release-sign-updates.sh <标签>`（签 Windows / Linux 的更新签名、生成 `latest.json`、补 `SHA256SUMS.txt`，见 DESIGN 15.6）→ 发布。点「发布」那一刻，装着 0.3.0 以后版本的用户就会收到更新。
 
 ## 应用内更新（2026-11-28，0.3.0 起）
 

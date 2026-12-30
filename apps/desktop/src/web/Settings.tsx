@@ -27,7 +27,7 @@ import { setSettings } from "@/lib/store";
 import type { Settings } from "@/lib/types";
 import { Collapse, Icon, SiteIcon } from "@/parts";
 import { showChecklist } from "@/dialogs/onboarding/state";
-import { SetAiModel, SetLanguage, SetRow as Row, SetWhisper } from "@/dialogs/Settings";
+import { SetAiModel, SetAppearance, SetLanguage, SetRow as Row, SetWhisper } from "@/dialogs/Settings";
 import { EngineCard } from "@/dialogs/SettingsEngine";
 import { Phones } from "@/dialogs/SettingsPhones";
 import { PHONES_ENABLED } from "@/lib/phones";
@@ -58,6 +58,7 @@ export function WebSettingsBody({ s, open }: { s: Settings; open: boolean }) {
       <h3 className="cp-set-h">{t("通用")}</h3>
       <div className="cp-group">
         <SetLanguage s={s} />
+        <SetAppearance s={s} />
       </div>
 
       <h3 className="cp-set-h">{t("下载§设置里的一组")}</h3>

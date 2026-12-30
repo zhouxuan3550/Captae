@@ -22,6 +22,7 @@ export const PAGE_SITES = [
   { re: /^https?:\/\/(www\.)?tiktok\.com\/@[^/]*\/video\//, site: 'TikTok' },
   { re: /^https?:\/\/(www\.)?(x|twitter)\.com\/[^/]+\/status\//, site: 'X' },
   { re: /^https?:\/\/(www\.)?instagram\.com\/(p|reel|reels)\//, site: 'Instagram' },
+  { re: /^https?:\/\/(www\.)?threads\.(com|net)\/(@[^/]+\/post|t)\/[\w-]{5,}/, site: 'Threads' },
   { re: /^https?:\/\/(www\.)?vimeo\.com\/\d+/, site: 'Vimeo' },
   { re: /^https?:\/\/(www\.|web\.|m\.)?facebook\.com\/(reel\/\d|watch\/?\?v=\d|[^/]+\/videos\/\d)/, site: 'Facebook' },
   /* 大陆以外 xiaohongshu.com 会跳到 rednote.com；桌面端 detect.rs 的 canonical 会把链接换回 xiaohongshu.com 再交给 yt-dlp */

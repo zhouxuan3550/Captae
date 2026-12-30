@@ -88,7 +88,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-multi[aria-pressed="true"]:hover {
-    background: color-mix(in srgb, var(--ink) 88%, var(--card));
+    background: var(--ink-hover);
     color: var(--on-ink);
   }
 }
@@ -97,9 +97,6 @@
   user-select: none;
   -webkit-user-select: none;
   outline: none;
-  /* 视口外素材卡片跳过布局与绘制，素材量上千时大幅降低滚动开销 */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 204px;
 }
 .lib-tile:focus-visible {
   outline: 2px solid var(--aui-focus);
@@ -205,7 +202,7 @@
   }
 }
 .lib-tile[data-picked] {
-  box-shadow: var(--sh-selected);
+  box-shadow: 0 0 0 1px rgba(var(--k), 0.16), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
 }
 /* 键盘选上的（空格、⌘A、Shift+方向键）：勾和底色直接到位，不做动画（配方 1.10：键盘触发的动作不动画） */
 .lib-grid[data-kbd] .lib-pick[data-on],
@@ -281,7 +278,7 @@
   --ui-skl-delay: 300ms;
 }
 .lib-skel .ui-skl {
-  --ui-skl-fill: var(--skel-fill);
+  --ui-skl-fill: var(--skel);
   --ui-skl-ease: linear;
   --ui-skl-speed: 1.8s;
 }
@@ -334,7 +331,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-play:hover {
-    background: var(--glass-strong);
+    background: rgba(var(--g), 0.9);
   }
 }
 .lib-play:focus-visible {
@@ -473,7 +470,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-tag .x:hover {
-    background: var(--select);
+    background: rgba(var(--k), 0.08);
     color: var(--ink);
   }
 }
@@ -565,7 +562,7 @@
   width: 44px;
   height: 3px;
   border-radius: 99px;
-  background: var(--line-2);
+  background: rgba(var(--k), 0.1);
   overflow: hidden;
   opacity: 0;
 }
@@ -950,7 +947,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-chip:hover {
-    background: var(--select);
+    background: var(--chip-hover);
     color: var(--ink);
   }
 }
@@ -960,7 +957,7 @@
 @media (prefers-reduced-motion: reduce) {
   .lib-chip:active {
     transform: none;
-    background: var(--line-2);
+    background: var(--chip-press);
   }
 }
 .lib-chip:focus-visible {
@@ -987,7 +984,7 @@
   padding: 4px 4px 4px 8px;
   border-radius: 8px;
   background: var(--card);
-  box-shadow: var(--sh-card);
+  box-shadow: 0 0 0 0.5px rgba(var(--k), 0.06);
   font-size: 13px;
 }
 .lib-cat .k {
@@ -999,7 +996,7 @@
   height: 27px;
   border-radius: 4px;
   overflow: hidden;
-  background: var(--media-bg);
+  background: var(--fill);
 }
 .lib-cat .th img {
   width: 100%;

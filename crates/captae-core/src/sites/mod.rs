@@ -8,6 +8,7 @@
 //! | [`channels`] | 微信视频号的分享链接 | 借 Captae 里登录的腾讯元宝解析 |
 //! | [`xiaohongshu`] | 小红书图文笔记 | 带登录状态读笔记网页；视频笔记交回 yt-dlp |
 //! | [`douyin`] | 抖音的视频、图集、分享短链 | 取详情（隐藏网页 / deno 签名 / 无界面浏览器）再换算 |
+//! | [`threads`] | Threads 的帖子 | 读帖子网页里带的数据；不登录就能读 |
 //! | [`bilibili`] | 哔哩哔哩 | 交给 yt-dlp，分 P 的地方由它补上 |
 //! | [`YtDlp`] | 其余所有 | yt-dlp |
 //!
@@ -16,6 +17,7 @@
 pub mod bilibili;
 pub mod channels;
 pub mod douyin;
+pub mod threads;
 pub mod xiaohongshu;
 
 use crate::engine::ytdlp::{self, ProbeReq, Probed};
@@ -132,7 +134,7 @@ impl Site for YtDlp {
 
 /// 登记表，按先后问。yt-dlp 一定是最后一个
 pub fn registry() -> &'static [&'static dyn Site] {
-    static SITES: [&dyn Site; 5] = [&channels::Channels, &xiaohongshu::Xiaohongshu, &douyin::Douyin, &bilibili::Bilibili, &YtDlp];
+    static SITES: [&dyn Site; 6] = [&channels::Channels, &xiaohongshu::Xiaohongshu, &douyin::Douyin, &threads::Threads, &bilibili::Bilibili, &YtDlp];
     &SITES
 }
 
@@ -206,7 +208,7 @@ mod tests {
     #[test]
     fn registry_order() {
         let keys: Vec<&str> = registry().iter().map(|s| s.key()).collect();
-        assert_eq!(keys, ["channels", "xiaohongshu", "douyin", "bilibili", "yt-dlp"]);
+        assert_eq!(keys, ["channels", "xiaohongshu", "douyin", "threads", "bilibili", "yt-dlp"]);
         // yt-dlp 什么都认，所以一定排最后；只有视频号要原样的链接
         assert!(registry().last().unwrap().matches("https://example.com/whatever"));
         assert_eq!(registry().iter().filter(|s| s.raw()).map(|s| s.key()).collect::<Vec<_>>(), ["channels"]);
@@ -222,6 +224,8 @@ mod tests {
         assert_eq!(who("https://www.douyin.com/video/7693510493986868901"), Some("douyin"));
         assert_eq!(who("https://www.douyin.com/note/7442153377129139491"), Some("douyin"));
         assert_eq!(who("https://v.douyin.com/AbCd1234/"), Some("douyin"));
+        assert_eq!(who("https://www.threads.net/@nasa/post/Df-IxZ8AgOO"), Some("threads"));
+        assert_eq!(who("https://www.threads.com/@nasa"), None);
         assert_eq!(who("https://www.bilibili.com/video/BV1xx411c7mD"), Some("bilibili"));
         assert_eq!(who("https://b23.tv/AbCdEf"), Some("bilibili"));
         // 抖音的直播、别的网站：没有专门的模块，交给 yt-dlp

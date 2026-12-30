@@ -12,7 +12,7 @@ AI assistants such as Claude and Cursor can also have it download, find items an
 
 ## What it does
 
-- **Download**: video and audio from YouTube, Bilibili, X, Douyin / TikTok, Instagram and other sites (web pages go to yt-dlp), M3U8 (HLS) streams and direct media links.
+- **Download**: video and audio from YouTube, Bilibili, X, Douyin / TikTok, Instagram, Threads and other sites (most web pages go to yt-dlp; Captae reads Threads post links itself), M3U8 (HLS) streams and direct media links.
   See how big each quality is before you download; pick what you want from playlists, multi-video posts and Bilibili parts; download only part of a video (“+” › “Download only part…” in the input box); for a stream that's live, “Record from now”, then “Stop and save” when you have enough.
 - **Sites that need sign-in work too**: sign in once in Captae's own sign-in window, or let the browser extension bring along your browser's sign-in (see “Signing in” below).
 - **Says why a download failed**: needs sign-in, needs verification, region-locked, blocked by the network, video removed, DRM-protected… Each case has its own explanation and a button for the next step, not a generic “failed”.
@@ -27,8 +27,8 @@ AI assistants such as Claude and Cursor can also have it download, find items an
 - **Copy a link, then download**: if you copy a video link and open Captae within a minute, it asks on the Downloads page whether to download it (nothing pops up at the moment you copy). You can also paste straight into Captae. Text copied with “Share” in apps like Douyin, Xiaohongshu and Bilibili works too: Captae takes the link out of it. Paste several links at once and press Return to download them all. On macOS and Linux you can also drag a link from the browser's address bar into Captae to download it (on Windows, paste it).
 - **Subscriptions**: subscribe to YouTube and Bilibili channels and playlists, or podcast RSS feeds. While Captae is open it checks every 6 hours, and the number of new videos shows up next to “Subscriptions” in the sidebar. You can just be told, or have new videos downloaded automatically. When you paste a channel or playlist link, you can subscribe right there.
 - **Browser extension**: a download button and a quality menu appear next to videos on web pages, with progress in the bottom-right corner. The toolbar panel lists the videos, audio and images you can download from the page, and recent finds also show up in Captae's sidebar.
-  On YouTube, X, RedNote, Bilibili, TikTok, Douyin, Instagram and Facebook, the “Download” button sits right in the site's own row of buttons (next to Like and Share), and in a feed each post's button downloads that post's video.
-  RedNote image posts and X image posts download as original images. You can also paste a RedNote image note (sign in to RedNote in Captae first) or a Douyin image post into Captae, and Live Photos are saved as Apple Live Photos. For videos with subtitles, you can download just the subtitles (SRT) from the menu.
+  On YouTube, X, RedNote, Bilibili, TikTok, Douyin, Instagram, Threads and Facebook, the “Download” button sits right in the site's own row of buttons (next to Like and Share), and in a feed each post's button downloads that post's video.
+  Image posts on RedNote, X, Threads and Instagram download as original images (for Instagram, sign in to it in your browser; otherwise you only get the images shown on the page, which may be smaller). You can also paste a RedNote image note (sign in to RedNote in Captae first) or a Douyin or Threads image post into Captae, and Live Photos are saved as Apple Live Photos. For videos with subtitles, you can download just the subtitles (SRT) from the menu.
   From 1.0 the extension can also connect to a Captae server you host yourself and have the server do the downloading (see “Self-hosting the web version” below).
 - **Save web pages**: right-click a page and choose “Save this page”, or use Save › Save as web page in the extension panel. The whole page becomes one .html file with its images, fonts, styles and the current frame of each video inside, so it opens even offline. When Captae is open, it goes into the Library.
 - **Clone sites**: right-click and choose “Clone site…” to record every request a page makes (optionally with up to 30 linked pages on the same site) into the Library. Later, Captae replays it on your computer with the site's own scripts still running, so you can click around and move between pages, even offline.
@@ -37,6 +37,7 @@ AI assistants such as Claude and Cursor can also have it download, find items an
 - **Self-hosted web version** (1.0): put Captae on your own NAS, VPS or a cloud platform and open it in a browser, with the same interface as the desktop app (see “Self-hosting the web version” below).
 - **Phones and iPad**: Captae for iPhone, iPad and Android is still in the works and will be released separately (see “Phones and iPad” below).
 - **Languages**: the interface, messages and command line support 简体中文, English, 繁體中文, 日本語, 한국어, Deutsch, Español and Français. It follows your system by default and can be changed in Settings.
+- **Dark appearance**: choose System (the default), Light or Dark in Settings › General › “Appearance”, on the desktop and in the web version.
 
 | | |
 |---|---|
@@ -159,7 +160,7 @@ The Captae Engine card in Settings lists the version and license of each part an
 
 ## Download
 
-Get the latest version from [Releases](https://github.com/sol1560/Captae/releases/latest): the `.dmg` for macOS 12.3 or later (Apple Silicon), the `-setup.exe` for Windows 10 / 11 (x64), and the `.deb` and `.AppImage` for Linux (x86_64).
+Get the latest version from [Releases](https://github.com/sol1560/Captae/releases/latest): the `.dmg` for macOS 12.3 or later (`_aarch64.dmg` for Apple Silicon, `_x64.dmg` for Intel), the `-setup.exe` for Windows 10 / 11 (x64), and the `.deb` and `.AppImage` for Linux (x86_64).
 The same page lists the SHA256 of each file and has the source archives of the bundled GPL programs (FFmpeg, aria2, yt-dlp, and from 1.0 mpv).
 <!-- Release placeholder (README-1): once the 1.0 release is out, check this sentence: the source archives must include mpv 0.42.0 and the FFmpeg bundled with PyAV in the server's full image (see “1.0 发版的顺序” in HANDOFF). Then delete this comment. -->
 
@@ -171,7 +172,7 @@ If something reads awkwardly, Issues and PRs are welcome (how to write translati
 
 ## Install (macOS, Apple Silicon)
 
-1. Open `Captae_<version>_aarch64.dmg` and drag Captae into Applications.
+1. Open `Captae_<version>_aarch64.dmg` (on Intel Macs, `_x64.dmg`, available since 1.1.0; no visual search, and re-encoding runs on the CPU) and drag Captae into Applications.
 2. The app is signed with an Apple Developer ID certificate and notarized by Apple. The first time you open it, macOS asks whether you're sure you want to open an app downloaded from the internet; click “Open”.
    Packages you build from source yourself aren't notarized (see “Development” below), so macOS blocks them the first time: go to System Settings › Privacy & Security and click “Open Anyway” at the bottom.
 3. yt-dlp, deno, ffmpeg and aria2, used for downloading, converting and speeding up downloads, are all included. There's nothing else to install.
@@ -214,7 +215,7 @@ The extension isn't in the stores yet, so load it in developer mode:
 
 1. Open Captae, go to the “Browser extension” page in the sidebar (or page 2 of the Welcome tour), choose your browser and click “Install”. This opens that browser's extensions page and shows the extension folder in Finder (File Explorer on Windows, your file manager on Linux).
 2. Turn on “Developer mode” in the top-right corner of the extensions page.
-3. Click “Load unpacked” and choose the extension folder (`Captae.app/Contents/Resources/extension` on macOS, `extension` in the install folder on Windows, `/usr/lib/Captae/extension` for the Linux deb and `~/.local/share/captae/extension` for the AppImage; you can copy the location on the “Browser extension” page).
+3. Click “Load unpacked” and choose the extension folder (`Captae Extension` in Movies › Captae on macOS, `extension` in the install folder on Windows, `/usr/lib/Captae/extension` for the Linux deb and `~/.local/share/captae/extension` for the AppImage; you can copy the location on the “Browser extension” page). On macOS you can also drag the folder from Finder onto the extensions page.
 4. Back in Captae, once you see “Connected”, you're done. Each time Captae starts, it registers the connector the extension needs with the browsers you have installed, so there's nothing to set up by hand.
 
 ## Signing in to sites that need it
@@ -318,7 +319,7 @@ Packaging:
 
 ```
 cargo install tauri-cli --version "^2.12" --locked   # only once
-scripts/build-release.sh                          # prepares the bundled programs, builds the dmg and checks it; strips local paths at build time (the app doesn't contain the packager's user name); building the dmg needs Python 3.11 or later, and building the bundled aria2 from source needs pkg-config
+scripts/build-release.sh                          # builds for this Mac's chip: prepares the bundled programs, builds the dmg and checks it; strips local paths at build time (the app doesn't contain the packager's user name); building the dmg needs Python 3.11 or later, and building the bundled aria2 from source needs pkg-config, plus nasm on Intel Macs
                                                   # signs automatically and submits to Apple for notarization when a Developer ID certificate is in the keychain and notarization credentials are set up (see section 12 of docs/DESIGN.md)
 ```
 

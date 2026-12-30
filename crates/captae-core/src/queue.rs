@@ -18,7 +18,7 @@ use crate::tools::Toolbox;
 use crate::tr;
 use crate::util::{clock, mb, now_ms};
 use anyhow::{anyhow, bail, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -47,6 +47,8 @@ pub struct Inner {
     server: bool,
     pub lib: Library,
     jobs: Mutex<BTreeMap<JobId, Job>>,
+    /// 刚从 `jobs` 里拿掉的，见 `JobHandle::snapshot`。只留最近的几十个
+    gone: Mutex<BTreeMap<JobId, Job>>,
     running: Mutex<HashMap<JobId, Running>>,
     next_id: AtomicU64,
     pub(crate) tx: broadcast::Sender<Event>,
@@ -107,8 +109,11 @@ impl JobHandle {
         let _ = self.core.tx.send(Event::Job { job: Box::new(snap) });
         Some(r)
     }
+    /// 任务现在的样子。刚被取消、移除时也问得到（给拿掉那一刻的）：取消只是请它停，正在跑的那一段要到下一个 await 才停下来，这中间还会来问。
+    /// 以前这里直接 panic，还握着 `jobs` 的锁，之后谁碰队列谁跟着 panic，碰到界面线程整个 Captae 就没了（1.1.0 发版前在 Windows 上取消 M3U8 时测到）
     pub fn snapshot(&self) -> Job {
-        self.core.jobs.lock().unwrap().get(&self.id).cloned().expect("job exists")
+        let j = self.core.jobs.lock().unwrap().get(&self.id).cloned();
+        j.or_else(|| self.core.gone.lock().unwrap().get(&self.id).cloned()).expect("job exists")
     }
     /// 马上把队列存进 queue.json（录直播开始写文件时：Captae 中途退出，下次打开要知道录到了哪）
     pub fn persist(&self) {
@@ -288,6 +293,7 @@ impl Core {
             server,
             lib,
             jobs: Mutex::new(BTreeMap::new()),
+            gone: Mutex::new(BTreeMap::new()),
             running: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             tx,
@@ -721,7 +727,7 @@ impl Core {
             JobAction::Cancel | JobAction::Remove => {
                 self.stop(id);
                 let mut jobs = self.jobs.lock().unwrap();
-                let j = jobs.remove(&id);
+                let j = self.take_out(&mut jobs, id);
                 // 列表里还有同一个链接的任务（比如失败卡片上点「从现在开始录」刚加的那个）：中间目录按链接算，可能是它的
                 let shared = j.as_ref().is_some_and(|j| jobs.values().any(|o| o.url == j.url));
                 drop(jobs);
@@ -925,8 +931,44 @@ impl Core {
         }
     }
 
+    /// 从列表里拿掉一个任务，留一份给还没停下来的那部分看（`JobHandle::snapshot`）
+    fn take_out(&self, jobs: &mut BTreeMap<JobId, Job>, id: JobId) -> Option<Job> {
+        let mut gone = self.gone.lock().unwrap();
+        gone.insert(id, jobs.get(&id)?.clone());
+        while gone.len() > 64 {
+            gone.pop_first();
+        }
+        jobs.remove(&id)
+    }
+
+    /// 这个任务会用到的 M3U8 播放列表。中间目录是按列表的地址算的，列表里别的任务（没下完的）也指到同一个的不算：那个目录现在归它。
+    /// 不能只比任务的链接，主列表和它里面某一档的地址分别加进来，用的是同一个目录
+    /// 别的任务只算它选中的那一档，同一个主列表里没选的它不会用
+    fn own_playlists(&self, j: &Job) -> Vec<String> {
+        let used: HashSet<String> = self
+            .jobs()
+            .iter()
+            .filter(|o| o.id != j.id && o.state != JobState::Done)
+            .flat_map(|o| o.vars.get(o.v_idx).map(|v| v.uri.clone()).into_iter().chain(std::iter::once(o.url.clone())))
+            .collect();
+        j.vars.iter().map(|v| v.uri.clone()).chain(std::iter::once(j.url.clone())).filter(|u| !used.contains(u)).collect()
+    }
+
+    /// 取消、移除的任务真的停下来以后再清一次 M3U8 的中间目录：取消那一刻正在写的一段会把刚删掉的目录又建出来。
+    /// 返回清干净了没有（Windows 上那一段还开着时删不掉）
+    fn sweep_cancelled(&self, id: JobId) -> bool {
+        if self.job(id).is_some() {
+            return true; // 暂停：留着，下次接着下
+        }
+        let Some(j) = self.gone.lock().unwrap().get(&id).cloned() else { return true };
+        self.own_playlists(&j).iter().map(|v| hls::work_dir(&self.paths, v)).fold(true, |ok, d| {
+            let _ = std::fs::remove_dir_all(&d);
+            ok && !d.exists()
+        })
+    }
+
     fn cleanup_partial(&self, j: &Job) {
-        for v in j.vars.iter().map(|v| v.uri.as_str()).chain(std::iter::once(j.url.as_str())) {
+        for v in &self.own_playlists(j) {
             let _ = std::fs::remove_dir_all(hls::work_dir(&self.paths, v));
             // 0.5.0 及以前按另一种名字放的
             let _ = std::fs::remove_dir_all(hls::legacy_work_dir(&self.paths, v));
@@ -1079,7 +1121,16 @@ impl Core {
                 r = core.pipeline(id, pick) => Some(r),
                 _ = cancel.cancelled() => None,
             };
-            let Some(r) = r else { return };
+            let Some(r) = r else {
+                // 写文件在另外的线程上，停下来那一刻可能还有一段没写完
+                for ms in [300, 1000, 3000] {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    if core.sweep_cancelled(id) {
+                        break;
+                    }
+                }
+                return;
+            };
             // Captae 正在退出（`tools::kill_all` 已经开始结束附带程序）：aria2c、yt-dlp、ffmpeg 是被结束的，不是下载出错，
             // 不记成失败、不写 queue.json，留着开始下载时存的「下载中」，下次打开恢复成暂停（录直播的照旧整理录到的部分）。
             // Windows 上装更新时尤其要紧：更新插件先收拾再运行安装程序，这段时间里任务会被记成失败（Devin 的 Windows U4）
@@ -1181,7 +1232,7 @@ impl Core {
             out.push(self.add(req)?);
         }
         self.stop(id);
-        self.jobs.lock().unwrap().remove(&id);
+        self.take_out(&mut self.jobs.lock().unwrap(), id);
         self.done.lock().unwrap().remove(&id);
         self.emit(Event::JobRemoved { id });
         self.persist_queue();
@@ -2812,10 +2863,32 @@ fn last_write(p: &Path) -> Option<i64> {
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
 }
 
+/// 删掉可能还有程序在往里写的目录（取消录直播时 yt-dlp 还没来得及结束）。
+/// 直接删的话，清空以后、删目录之前它又建出一个文件，目录就删不掉；先改名，它按原来的路径就建不了新文件了
+fn remove_busy_dir(d: &Path) {
+    let mut gone = d.as_os_str().to_owned();
+    gone.push(".del");
+    let gone = PathBuf::from(gone);
+    // 上次没删完剩下的（比如删到一半 Captae 退出了）：不先清掉的话改不了名
+    let _ = std::fs::remove_dir_all(&gone);
+    // 改不了名（Windows 上里面有文件正开着）就按原来的名字删
+    let d = if std::fs::rename(d, &gone).is_ok() { gone.as_path() } else { d };
+    // 改名那一刻正好在建的文件可能落进来，再删一次就干净了。
+    // Windows 上 yt-dlp、ffmpeg 还开着的文件删不掉，等它们退出、放开文件（最多 0.4 秒：取消是在界面线程上做的，不能一直等）
+    for i in 0..25 {
+        if std::fs::remove_dir_all(d).is_ok() || !d.exists() {
+            break;
+        }
+        if i >= 4 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
 /// yt-dlp 这个任务的中间文件目录整个删掉（失败了重试也接不上、或者取消了）
 fn remove_tmp(j: &Job) {
     if let Some(t) = &j.tmp {
-        let _ = std::fs::remove_dir_all(t);
+        remove_busy_dir(t);
         if let Some(parent) = t.parent() {
             let _ = std::fs::remove_dir(parent);
         }
@@ -2909,6 +2982,7 @@ pub fn site_label(url: &str, page: Option<&str>, extractor: Option<&str>) -> Str
                 "tiktok" => if d.host.contains("douyin") { "抖音" } else { "TikTok" },
                 "x" => "X",
                 "instagram" => "Instagram",
+                "threads" => "Threads",
                 _ => p,
             }
             .to_string();
@@ -3610,6 +3684,93 @@ mod tests {
         assert!(until(5, || !crate::tools::test_alive(pid)).await, "取消以后录制的进程 {pid} 还在");
         assert!(!tmp.exists() && !out.join(".captae-tmp").exists(), "录到的部分要删掉");
         assert_eq!(core.lib.count().unwrap(), 0, "不进素材库");
+    }
+
+    /// 取消以后还没停下来的那部分再来问任务：不 panic，也不弄坏队列的锁
+    #[tokio::test]
+    async fn snapshot_after_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::portable(&dir.path().join("home"));
+        paths.ensure().unwrap();
+        let core = Core::open(Options { paths, sidecar_dir: None, restore: false }).await.unwrap();
+        for a in [JobAction::Cancel, JobAction::Remove] {
+            let j = core.add(AddRequest { url: "http://127.0.0.1:9/a.m3u8".into(), ..Default::default() }).unwrap();
+            let h = core.handle(j.id);
+            core.act(j.id, a).unwrap();
+            assert_eq!(h.snapshot().url, j.url);
+            assert!(h.update(|_| ()).is_none());
+            assert!(core.job(j.id).is_none() && core.jobs().is_empty());
+        }
+    }
+
+    /// 主列表和它里面某一档分别加进来，中间目录是同一个：取消一个，不能删掉另一个正在用的；下完的不算在用
+    #[tokio::test]
+    async fn cancel_keeps_playlist_of_other_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::portable(&dir.path().join("home"));
+        paths.ensure().unwrap();
+        let core = Core::open(Options { paths, sidecar_dir: None, restore: false }).await.unwrap();
+        let (master, media) = ("http://127.0.0.1:9/master.m3u8", "http://127.0.0.1:9/720.m3u8");
+        let v = |uri: &str| Variant { r: String::new(), p: String::new(), b: 0.0, mb: 0.0, bps: 0.0, uri: uri.into(), audio: None };
+        for (state, kept) in [(JobState::Pause, true), (JobState::Done, false)] {
+            let a = core.add(AddRequest { url: master.into(), ..Default::default() }).unwrap();
+            let b = core.add(AddRequest { url: media.into(), ..Default::default() }).unwrap();
+            for id in [a.id, b.id] {
+                core.stop(id);
+            }
+            core.handle(a.id).update(|j| j.vars = vec![v(media)]);
+            core.handle(b.id).update(|j| j.state = state);
+            let (own, shared) = (hls::work_dir(&core.paths, master), hls::work_dir(&core.paths, media));
+            for d in [&own, &shared] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            core.act(a.id, JobAction::Cancel).unwrap();
+            assert!(core.sweep_cancelled(a.id));
+            assert!(!own.exists());
+            assert_eq!(shared.exists(), kept);
+            core.act(b.id, JobAction::Remove).unwrap();
+            let _ = std::fs::remove_dir_all(&shared);
+        }
+        // 同一个主列表加了两次、选的清晰度不一样：取消一个，删它自己那一档，留着另一个的
+        let ids = [0, 1].map(|k| {
+            let j = core.add(AddRequest { url: master.into(), quality: Some(k.to_string()), ..Default::default() }).unwrap();
+            core.stop(j.id);
+            core.handle(j.id).update(|j| {
+                (j.vars, j.v_idx, j.state) = (vec![v("http://127.0.0.1:9/1080.m3u8"), v(media)], k, JobState::Pause);
+            });
+            j.id
+        });
+        let dirs = ["http://127.0.0.1:9/1080.m3u8", media].map(|u| hls::work_dir(&core.paths, u));
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        core.act(ids[0], JobAction::Cancel).unwrap();
+        assert!(!dirs[0].exists() && dirs[1].exists());
+    }
+
+    /// 删中间目录时还有程序在往里写（取消录直播，yt-dlp 还没结束）：照样删干净
+    #[cfg(unix)]
+    #[test]
+    fn dir_being_written_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..200 {
+            let tmp = dir.path().join(i.to_string());
+            std::fs::create_dir_all(&tmp).unwrap();
+            let part = tmp.join("live.mp4.part");
+            std::fs::write(&part, "x").unwrap();
+            // 上次删到一半剩下的也一起清掉
+            std::fs::create_dir_all(dir.path().join(format!("{i}.del/left"))).unwrap();
+            // 目录没了就写不进去，自己停下
+            let writer = std::thread::spawn(move || while std::fs::OpenOptions::new().append(true).create(true).open(&part).is_ok() {});
+            remove_busy_dir(&tmp);
+            // 没删掉的话先让写的那个停下，再报错
+            let left = std::fs::read_dir(dir.path()).unwrap().count();
+            while tmp.exists() {
+                let _ = std::fs::remove_dir_all(&tmp);
+            }
+            writer.join().unwrap();
+            assert_eq!(left, 0, "第 {i} 次没删干净");
+        }
     }
 
     /// 用真的 ffmpeg 做几秒测试画面（没有 ffmpeg 的机器上跳过这几个测试）

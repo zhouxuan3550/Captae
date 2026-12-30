@@ -5,23 +5,27 @@
 .cp-loginpage {
   position: fixed;
   inset: 0;
-  background: var(--main);
+  background: var(--win);
   overflow: hidden;
   -webkit-user-select: none;
   user-select: none;
 }
-/* 工具条：圆角条，浮在窗口底色上（网站那块在它下面，不重叠，所以不用毛玻璃） */
+/* 工具条：白色圆角条，浮在窗口底色上（网站那块在它下面，不重叠，所以不用毛玻璃） */
 .cp-loginpage .cp-loginbar {
   top: 9px;
   left: 10px;
   right: 10px;
   height: 40px;
   background: var(--card);
-  box-shadow: var(--sh-card);
+  box-shadow: 0 0 0 0.5px rgba(var(--k), 0.1), 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 /* 网页没加密：主机名那块换成提醒色 */
 .cp-loginpage .cp-loginbar .site[data-insecure] {
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  background: rgba(214, 92, 0, 0.1);
+  color: #9a4a00;
+}
+:root[data-theme="dark"] .cp-loginpage .cp-loginbar .site[data-insecure] {
+  background: rgba(232, 149, 60, 0.16);
   color: var(--warn);
 }
 .cp-loginpage .cp-loginbar .site[data-insecure] svg {
@@ -30,7 +34,7 @@
 .cp-loginpage .cp-loginfoot {
   height: 52px;
   padding: 0 16px;
-  background: var(--main);
+  background: var(--win);
 }
 /* 窄窗口时说明折成两行，最多两行（52px 放得下） */
 .cp-loginpage .cp-loginfoot span {

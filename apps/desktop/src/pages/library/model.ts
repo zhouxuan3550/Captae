@@ -166,7 +166,7 @@ export const sitePages = (a: Asset) => Math.max(1, Number(a.fmt) || 1);
 export const isMedia = (a: Asset) => a.type === "video" || a.type === "audio";
 
 /** 站点名 → SiteIcon 认得的代号；不认识的用来源网址找图标 */
-const SITE_KEYS: Record<string, string> = { YouTube: "youtube", 哔哩哔哩: "bilibili", 抖音: "douyin", TikTok: "tiktok", X: "x", Instagram: "instagram" };
+const SITE_KEYS: Record<string, string> = { YouTube: "youtube", 哔哩哔哩: "bilibili", 抖音: "douyin", TikTok: "tiktok", X: "x", Instagram: "instagram", Threads: "threads" };
 export const siteKey = (a: Asset) => SITE_KEYS[a.src] ?? (a.page || a.url || null);
 export const siteKeyOf = (site: string) => SITE_KEYS[site] ?? site;
 

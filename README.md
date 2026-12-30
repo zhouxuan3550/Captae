@@ -16,7 +16,7 @@ Claude、Cursor 这些 AI 助手也能通过 MCP 让它下载、找素材、转�
 
 ## 能做什么
 
-- **下载**：YouTube、B 站、X、抖音 / TikTok、Instagram 等网站的视频和音频（网页交给 yt-dlp），M3U8（HLS）流和媒体直链。
+- **下载**：YouTube、B 站、X、抖音 / TikTok、Instagram、Threads 等网站的视频和音频（大多数网页交给 yt-dlp，Threads 的帖子链接由 Captae 自己读），M3U8（HLS）流和媒体直链。
   下载前能看每一档清晰度多大；播放列表、多视频帖子、B 站分 P 可以挑着下；可以只下视频里的一段（输入框的「+」›「只下一段…」）；正在直播的可以「从现在开始录」，录够了「停止并保存」。
 - **要登录的也能下**：在 Captae 自带的登录窗口里登录一次，或者用浏览器插件带上浏览器里的登录状态（见下面「登录」）。
 - **说清楚为什么下不了**：要登录、要验证、地区限制、被网络拦截、视频已删除、受 DRM 保护……每种都有对应的说法和下一步按钮，不是一句笼统的「失败」。
@@ -31,8 +31,8 @@ Claude、Cursor 这些 AI 助手也能通过 MCP 让它下载、找素材、转�
 - **复制了链接也能下**：复制了视频链接、1 分钟内打开 Captae，它在下载页问一句要不要下（复制的那一刻什么都不弹）；Captae 里也能直接粘贴。抖音、小红书、B 站这些 App「分享」复制出来的一段文字也认，只取里面的链接；一次粘几条链接，回车全部开始下载。在 macOS 和 Linux 上，从浏览器地址栏把链接拖进 Captae 也会开始下载（Windows 上请粘贴）。
 - **订阅频道**：订阅 YouTube、B 站的频道和播放列表、播客的 RSS，Captae 开着时每 6 小时查一次，有新视频时侧栏「订阅」旁边写几个；可以只提醒，也可以查到就自动下载。粘频道、播放列表的链接时也能顺手订阅。
 - **浏览器插件**：网页里的视频旁边出现下载按钮和清晰度菜单，右下角显示进度；工具栏面板列出这一页能下的视频、声音和图片，最近找到的也会出现在 Captae 的侧栏里。
-  YouTube、X、小红书、B 站、TikTok、抖音、Instagram、Facebook 上，「下载」按钮直接放进网站自己的那一排按钮里（点赞、分享旁边），信息流里每条帖子下的就是这条帖子的视频；
-  小红书图文和 X 的图片帖能直接下原图；Captae 里粘小红书图文笔记（要先在 Captae 里登录小红书）、抖音图集的链接也能下，实况图存成苹果的实况照片；有字幕的视频，菜单里能单独下字幕（SRT）。
+  YouTube、X、小红书、B 站、TikTok、抖音、Instagram、Threads、Facebook 上，「下载」按钮直接放进网站自己的那一排按钮里（点赞、分享旁边），信息流里每条帖子下的就是这条帖子的视频；
+  小红书图文、X、Threads 和 Instagram 的图片帖能直接下原图（Instagram 要在浏览器里登录，没登录时只有网页上显示的那几张，尺寸可能小一些）；Captae 里粘小红书图文笔记（要先在 Captae 里登录小红书）、抖音图集、Threads 帖子的链接也能下，实况图存成苹果的实况照片；有字幕的视频，菜单里能单独下字幕（SRT）。
   1.0 起插件还能连到你自己部署的 Captae 服务器，让服务器去下（见下面「自己部署网页版」）。
 - **存网页**：在网页上点右键「把这个网页存下来」，或者插件面板里「存下 › 存成网页」，整个网页存成一个 .html，图片、字体、样式和视频当时的画面都在文件里，断网也能打开；Captae 开着就放进素材库。
 - **复刻整站**：右键「复刻整站…」，把网页（可以连同链接到的同站网页，最多 30 页）打开时的每个请求原样录下来放进素材库；以后打开时 Captae 在你的电脑上回放，原网站的脚本照样运行，能点能翻页，断网也行。
@@ -41,6 +41,7 @@ Claude、Cursor 这些 AI 助手也能通过 MCP 让它下载、找素材、转�
 - **自己部署网页版**（1.0）：把 Captae 放在自己的 NAS、VPS 或云平台上，用浏览器打开，界面和桌面端是同一套（见下面「自己部署网页版」）。
 - **手机和 iPad**：iPhone、iPad、Android 上的 Captae 还在做，之后单独发布（见下面「手机和 iPad」）。
 - **多种语言**：界面、提示和命令行支持简体中文、English、繁體中文、日本語、한국어、Deutsch、Español、Français，默认跟随系统，设置里可以换。
+- **深色外观**：设置 › 通用 ›「外观」里选跟随系统（默认）、浅色或深色，桌面端和网页版都有。
 
 | | |
 |---|---|
@@ -163,7 +164,7 @@ Claude、Cursor 这些 AI 助手也能通过 MCP 让它下载、找素材、转�
 
 ## 下载
 
-到 [Releases](https://github.com/sol1560/Captae/releases/latest) 下载最新版：macOS 12.3 及以上（Apple Silicon）的 `.dmg`、Windows 10 / 11（x64）的 `-setup.exe`、Linux（x86_64）的 `.deb` 和 `.AppImage`。
+到 [Releases](https://github.com/sol1560/Captae/releases/latest) 下载最新版：macOS 12.3 及以上的 `.dmg`（Apple Silicon 用 `_aarch64.dmg`，Intel 芯片用 `_x64.dmg`）、Windows 10 / 11（x64）的 `-setup.exe`、Linux（x86_64）的 `.deb` 和 `.AppImage`。
 同一个页面上有每个文件的 SHA256，以及附带的 GPL 程序（FFmpeg、aria2、yt-dlp，1.0 起还有 mpv）的源码包。
 <!-- 发版占位（README-1）：1.0 的 Release 发出来以后核对这一句：源码包里要有 mpv 0.42.0，和服务器 full 镜像里 PyAV 自带的那份 FFmpeg 的源码包（见 HANDOFF「1.0 发版的顺序」）。核对完删掉这条注释。 -->
 
@@ -175,7 +176,7 @@ Claude、Cursor 这些 AI 助手也能通过 MCP 让它下载、找素材、转�
 
 ## 安装（macOS，Apple Silicon）
 
-1. 打开 `Captae_<版本>_aarch64.dmg`，把 Captae 拖进 Applications（「应用程序」文件夹）。
+1. 打开 `Captae_<版本>_aarch64.dmg`（Intel 芯片的 Mac 用 `_x64.dmg`，1.1.0 起有；没有搜画面，重新编码只用 CPU），把 Captae 拖进 Applications（「应用程序」文件夹）。
 2. 安装包用 Apple 的开发者证书签了名，经过 Apple 公证。第一次打开时系统会问一句「是从互联网下载的，确定要打开吗？」，点「打开」就行。
    自己从源码打的包没有公证（见下面「开发」），第一次打开会被系统拦：到「系统设置 › 隐私与安全性」底部点「仍要打开」。
 3. 下载、转换、加速要用的 yt-dlp、deno、ffmpeg、aria2 都在安装包里，不用另外装。
@@ -218,7 +219,7 @@ Windows 上支持 Chrome、Chromium、Edge 各渠道、Brave、Vivaldi、Opera�
 
 1. 打开 Captae，到侧栏的「浏览器插件」页（或者上手引导第 2 页），选你用的浏览器，点「安装插件」：它会打开这个浏览器的扩展程序页，并在访达（Windows 是文件资源管理器，Linux 是文件管理器）里显示插件文件夹。
 2. 在扩展程序页右上角打开「开发者模式」。
-3. 点「加载已解压的扩展程序」，选中插件文件夹（macOS 是 `Captae.app/Contents/Resources/extension`，Windows 是安装目录里的 `extension`，Linux 的 deb 是 `/usr/lib/Captae/extension`、AppImage 是 `~/.local/share/captae/extension`；「浏览器插件」页上能复制位置）。
+3. 点「加载已解压的扩展程序」，选中插件文件夹（macOS 是「影片 › Captae」里的 `Captae Extension`，Windows 是安装目录里的 `extension`，Linux 的 deb 是 `/usr/lib/Captae/extension`、AppImage 是 `~/.local/share/captae/extension`；「浏览器插件」页上能复制位置）。macOS 上也可以把这个文件夹从访达直接拖进扩展程序页。
 4. 回到 Captae，看到「已连上」就好了。Captae 每次启动会给装了的浏览器登记插件要用的连接程序，不用手动设置。
 
 ## 登录要登录的网站
@@ -322,7 +323,7 @@ CAPTAE_HOME=<测试目录> target/debug/captae-desktop
 
 ```
 cargo install tauri-cli --version "^2.12" --locked   # 只需一次
-scripts/build-release.sh                          # 准备附带程序、打 dmg、检查；编译时去掉本机路径（程序里不带打包人的用户名）；做 dmg 要 Python 3.11 以上，从源码编附带的 aria2 要 pkg-config
+scripts/build-release.sh                          # 给这台 Mac 的芯片打：准备附带程序、打 dmg、检查；编译时去掉本机路径（程序里不带打包人的用户名）；做 dmg 要 Python 3.11 以上，从源码编附带的 aria2 要 pkg-config，Intel 的 Mac 上还要 nasm
                                                   # 钥匙串里有 Developer ID 证书、配了公证凭据时自动签名、交给 Apple 公证（见 docs/DESIGN.md 第 12 节）
 ```
 

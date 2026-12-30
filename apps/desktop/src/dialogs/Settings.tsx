@@ -6,7 +6,6 @@ import { Add01Icon, FileImportIcon, Logout01Icon } from "@hugeicons/core-free-ic
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { TextField } from "@/components/ui/text-field";
@@ -19,7 +18,7 @@ import { bare, dayLabel, etaText, home, whenLabel } from "@/lib/format";
 import { notify } from "@/lib/notify";
 import { blockedText, checkUpdate, downloadUpdate, openRelease, requestRestart } from "@/lib/appUpdate";
 import { effectiveLang, getSystemLang, loadDeps, onEvent, setSettings, useApp } from "@/lib/store";
-import { parseTheme, type ThemePref } from "@/lib/theme";
+import { parseTheme, setWebTheme, webTheme } from "@/lib/theme";
 import { notesOf, upcomingNotes } from "@/lib/releaseNotes";
 import type { AppUpdateStatus, LoginSite, ProxyStatus, Settings } from "@/lib/types";
 import { installWhisper, modelInfo, useWhisper, WHISPER_MODELS } from "@/lib/whisper";
@@ -238,16 +237,23 @@ function Language({ s }: { s: Settings }) {
   );
 }
 
-/** 界面外观：跟随系统（设置里存空）、浅色、深色 */
+/** 外观。桌面端存进设置（窗口、菜单和登录窗口也跟着变，src-tauri/src/theme.rs）；网页版只管这个浏览器（lib/theme.ts） */
 function Appearance({ s }: { s: Settings }) {
-  const value = parseTheme(s.theme);
+  const [web, setWeb] = useState(webTheme);
   return (
-    <Row title={t("外观")} sub={t("界面和浏览器插件面板的浅色或深色外观")}>
-      <SegmentedControl<ThemePref>
+    <Row title={t("外观")} sub={t("浅色、深色，或者跟着系统变")}>
+      <Select
         size="sm"
         aria-label={t("外观")}
-        value={value}
-        onChange={(v) => setSettings({ theme: v === "system" ? "" : v })}
+        className="cp-set-select"
+        value={WEB ? web : parseTheme(s.theme)}
+        onChange={(v) => {
+          const next = parseTheme(v);
+          if (WEB) {
+            setWeb(next);
+            setWebTheme(next);
+          } else setSettings({ theme: next === "system" ? "" : next });
+        }}
         options={[
           { value: "system", label: t("跟随系统§外观") },
           { value: "light", label: t("浅色") },
@@ -887,5 +893,5 @@ function LazyField({
 }
 
 // —— D2 网页版 开始：网页版的设置（web/Settings.tsx）直接用这里的几块（语言、AI 模型、语音转文字、一行的版式），不另抄一份
-export { AiModel as SetAiModel, Language as SetLanguage, Row as SetRow, Whisper as SetWhisper };
+export { AiModel as SetAiModel, Appearance as SetAppearance, Language as SetLanguage, Row as SetRow, Whisper as SetWhisper };
 // —— D2 网页版 结束

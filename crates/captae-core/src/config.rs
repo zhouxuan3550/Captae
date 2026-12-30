@@ -192,7 +192,7 @@ pub struct Settings {
     pub cookies_from_browser: String,
     /// 界面语言：空 = 跟随系统（系统的首选语言都不支持时用英文）；zh-CN / en / zh-TW / ja / ko / es / fr / de。见 i18n.rs
     pub language: String,
-    /// 界面外观：空或 system = 跟随系统；light 浅色 / dark 深色
+    /// 外观（桌面端）：空 = 跟随系统 / light / dark。网页版不看它，用浏览器自己记的（apps/desktop/src/lib/theme.ts）
     pub theme: String,
     /// 不读这台机器上和内网里的地址（net.rs 的内网地址检查）。不写 = 按模式：桌面端不拦（有人用它下自己 NAS、路由器上的文件），
     /// 服务器模式拦；写了 true / false 就照写的。设置界面没有这个开关，要改直接改 settings.json。

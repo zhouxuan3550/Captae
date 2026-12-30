@@ -87,7 +87,7 @@ async fn phone_reads_once_desktop_unchanged() {
     probe_url(&core.toolbox(), &core.http(), &r).await.unwrap();
     assert_eq!(count(&calls).0, 5);
 
-    // ---- 桌面端（DesktopRunner，设置里指定 yt-dlp）：照旧读两遍
+    // ---- 桌面端（DesktopRunner，设置里指定 yt-dlp）：同样复用读取缓存，只读一次
     let fake = d.path().join("yt-dlp");
     let dcalls = d.path().join("desktop-calls.txt");
     fake_ytdlp(&fake, &dcalls, &out);
@@ -95,5 +95,5 @@ async fn phone_reads_once_desktop_unchanged() {
     settings(&desk, Some(&fake));
     let j = probe_then_add(&desk, "https://www.youtube.com/watch?v=probeOnce002", &out).await;
     assert_eq!(j.state, JobState::Done, "{:?}", j.fail);
-    assert_eq!(count(&dcalls), (2, 1), "桌面端行为不变：{}", std::fs::read_to_string(&dcalls).unwrap());
+    assert_eq!(count(&dcalls), (1, 1), "桌面端读取一次，下载复用缓存：{}", std::fs::read_to_string(&dcalls).unwrap());
 }

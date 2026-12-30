@@ -104,12 +104,23 @@ Opera 另外写 Chrome 的目录，Chrome for Testing 另外写 Chromium 的目�
   | 1 | `sites/channels.rs` | 微信视频号的链接 | 要腾讯元宝 | 不用 | 4.11。分享链接原样交给元宝，所以排在「理顺链接」之前（`Site::raw`） |
   | 2 | `sites/xiaohongshu.rs` | 小红书、rednote 的笔记和短链 | 要小红书 | 不用 | 4.10。图文读成图集；视频笔记、没有登录状态时说「不归我」 |
   | 3 | `sites/douyin/` | 抖音的视频、图集、分享短链 | 不用 | 要 | 4.8。取详情（三条路）再换算 |
-  | 4 | `sites/bilibili.rs` | 哔哩哔哩 | 带上更好 | 不用 | 自己不读，只在 yt-dlp 前后管分 P（4.1） |
-  | 5 | `sites::YtDlp` | 其余所有 | 带上更好 | 不用 | `ytdlp::probe_generic`：yt-dlp `-J`，重试、换客户端、列条目、认直播都在里面 |
+  | 4 | `sites/threads.rs` | Threads 的帖子 | 带上更好 | 不用 | 读帖子网页里带的数据，见下面 |
+  | 5 | `sites/bilibili.rs` | 哔哩哔哩 | 带上更好 | 不用 | 自己不读，只在 yt-dlp 前后管分 P（4.1） |
+  | 6 | `sites::YtDlp` | 其余所有 | 带上更好 | 不用 | `ytdlp::probe_generic`：yt-dlp `-J`，重试、换客户端、列条目、认直播都在里面 |
 
   视频号之后先拆跳转包装、理顺链接（`detect::unwrap_remote` / `canonical`），再问后面几个。交回 yt-dlp 以后读失败的，认这个链接的模块可以换个说法
   （`Site::retell`：小红书图文 yt-dlp 只会说「图片帖」，翻成「要登录」）。交给 yt-dlp 读的站点还能在它前后管三样：这个链接要不要当列表读、
   读到的单个视频属于哪个列表、给列表里各条起名字（B 站分 P 用，`keeps_playlist` / `playlist_of` / `name_entries`）。
+  X 的图片地址（`pbs.twimg.com/media/<编号>?format=jpg&name=small`）路径里没有扩展名，`detect` 按 `format` 认成图片直接下（原来当成网页交给 yt-dlp，存成只有一帧的 mp4）；
+  jpg、png 理顺时换成原图 `name=orig`，webp 没有这一档（404），留着原来的大小。
+- **Threads**（2026-12-29 加，yt-dlp 没有它的提取器）：认 `threads.com`、`threads.net` 的 `/@用户名/post/<短编号>` 和 `/t/<短编号>`，个人主页不认。
+  公开的帖子不登录就能读：帖子网页的几段 `<script type="application/json">` 里有整条帖子的数据，样子和 Instagram 的接口一样。请求要像浏览器打开网页
+  （`Accept: text/html…` 加 `Sec-Fetch-Mode: navigate`），少一样也回 200，但网页里没有帖子数据。先不带登录状态读，读不到又有登录状态时再带上读一次。
+  设置成从浏览器读登录状态（`--cookies-from-browser`）时只有 yt-dlp 拿得到，这里读不到（和小红书一样）：作者不公开的帖子要在 Captae 里登录 Threads（`threads.net` 会跳到 `threads.com`，登录表里两个域名算一个网站），或者用插件带上登录状态。
+  只有图片的读成图集（4.10，每张取最大的一档，就是上传时的尺寸）；一个视频的当视频；几个视频、图片和视频混着的读成列表（每一项带 `item`，选中以后按序号再读），选中的图片按「单张图片」照原样存。
+  视频用网页给的 mp4 直链（h264，声音在同一个文件里；帖子数据写明没有声音的除外），DASH 清单里没有更大的，只拿它的总时长。帖子自己没有图片和视频时，下它嵌的 Instagram 帖子的，再看引用的帖子的。
+  跳到首页 `?error=invalid_post` 报「看不了」，跳到登录页报「要登录」。手机端不收图集，纯图片的帖子照旧报「图片帖」，混着的只列视频。
+  真的读一遍：`CAPTAE_TEST_THREADS=1 cargo test -p captae-core threads::tests::real`。
 - **加一个站点**：在 `sites/` 下加一个模块实现 `Site`，登记到 `registry()` 里 yt-dlp 的前面。站点解析编在 Captae 里，版本跟着 Captae（`sites::VERSION`），不单独更新。
   原来的路径 `captae_core::douyin`、`xiaohongshu`、`channels` 还在（从 `sites` 转出）。
 - **设置里的 Captae Engine 卡**（`updater::parts(tools, 数据目录, 自动更新开没开)`）：五个组成部分（站点解析、yt-dlp、FFmpeg、aria2、deno）各自的版本、
@@ -206,7 +217,7 @@ yt-dlp、aria2、ffmpeg、HTTP 状态码、io、网络库的报错都先归类�
   自检（`--version` 对得上，再读一个固定的公开视频）→ 通过了才切换，保留上一个版本。新版在使用中出「组件 / 未知」错误时当场体检，确认是新版的问题就退回并记下坏版本（每日检查不再装它）。
   任何一步失败都只记进 `engines/yt-dlp/state.json`，继续用原来的版本。设置 › 关于里能看版本、上次检查时间，能手动「检查更新」。命令行 `captae update` / `captae engine` 也行。
 - **根证书**：附带的 ffmpeg（静态构建，OpenSSL）找不到系统根证书，启动 ffmpeg、ffprobe、yt-dlp、aria2c 时设 `SSL_CERT_FILE=/etc/ssl/cert.pem`（macOS 自带的根证书包），照样校验证书。
-- **aria2c 从源码编**（没有官方 arm64 构建）：`fetch-sidecars.sh` 和 Linux 版一样用官方源码包编 aria2 1.37.0，OpenSSL 3.5（`no-module`，legacy 提供者编进 libcrypto）、
+- **aria2c 从源码编**（没有官方 macOS 构建）：`fetch-sidecars.sh` 和 Linux 版一样用官方源码包编 aria2 1.37.0，OpenSSL 3.5（`no-module`，legacy 提供者编进 libcrypto）、
   c-ares、zlib、Expat、SQLite 都编成静态库链进去，只动态依赖系统自带的库（libSystem、libc++、Security 框架）。按 `MACOS_MIN`（1.0 起是 12.3，见下；0.5.0 及以前是 12.0，官方 ffmpeg、deno 构建要求的系统）编，
   加 `-Werror=unguarded-availability`：用到比它新的系统函数时直接编译失败（c-ares 的 configure 因此不用 macOS 27 才有的 `pipe2`）。
   OpenSSL 的配置目录是 `/etc/ssl`，默认证书包就是 macOS 自带的 `/etc/ssl/cert.pem`，上一条的 `SSL_CERT_FILE` 也照样设。
@@ -406,7 +417,7 @@ AI 助手 `download` 的 `start` / `end` / `precise`（秒或「1:23」，错的
 
 粘小红书图文笔记、抖音图集的链接也能下（原来报「这是图片帖，用插件下」）。桌面端、命令行、AI 助手、服务器都一样（1.0 起：抖音不靠桌面端也能读，见 4.8；小红书只看有没有登录状态）。
 - **读取**（站点解析的登记表里、yt-dlp 之前，4.0）：结果是 `Probed::Gallery`（标题、作者、帖子地址、网站、来源头、每张的原图 / 备用地址 / 实况视频）。
-  - 小红书：短链先跟一次；带这个网站的登录状态请求笔记网页，读 `window.__INITIAL_STATE__`（JS 字面量，字符串外的 `undefined` 换成 null），`note.noteDetailMap[笔记编号].note`。
+  - 小红书：短链先跟一次；带这个网站的登录状态请求笔记网页，读 `window.__INITIAL_STATE__`（JS 字面量，字符串外的 `undefined` 换成 null，`new Set([…])`、`new Map([…])` 换成括号里的内容），`note.noteDetailMap[笔记编号].note`。
     `type` 是 `video` 的交回 yt-dlp；图文的每张从显示地址换成原图 `sns-img-qc.xhscdn.com/<fileId>`（和插件 `sites/xhs.js` 同一条规则），备用一个同尺寸的 JPEG（`?imageView2/2/format/jpg/q/95`，原图是 HEIC 时用它）；
     实况（`livePhoto`）的视频取 `stream.h264[0].masterUrl`。**要登录**：2026-11-30 实测不登录时网页跳到 404（「当前笔记暂时无法浏览」，error_code 300031）或登录页。
     所以没有 Captae 里的小红书登录状态（没登录，或者设置成从浏览器读，jar 里没有）时不读，交回 yt-dlp：视频笔记它不登录也能下，图文它报「图片帖」，小红书的模块再翻成「要登录」（`Site::retell`）。
@@ -414,6 +425,8 @@ AI 助手 `download` 的 `start` / `end` / `precise`（秒或「1:23」，错的
     reqwest 换域名跳转时去掉了 Cookie，用 rednote.com 的登录状态再请求一次落到的地址（落到登录页时取 redirectPath）。只认 noteId 对得上的那条笔记；地址只要 http(s)。
     带着登录状态的请求被挡在验证页、登录页时还不知道是图文还是视频，先让 yt-dlp 不带登录状态再读一次（`signed_out`，issue #32：登录过期以后，
     本来不登录也能下的视频笔记一直报「要验证」），读到就用它的；读不到（图文它报「图片帖」）还是报「要验证」「要登录」。
+    网页里有 `__INITIAL_STATE__`、Captae 却读不懂时（网站改了写法）也这样再读一次，读不到报「暂时读不了这个网站（可能是网站改版了）」，不报「要验证」：
+    issue #11 就是网页里多了一处 `new Set([])`，整份读不出来，图文一直误报「要验证」。
     只用到普通的请求和登录状态，不用网页环境：1.0 去掉了原来「只在桌面端读」的那一句，命令行和服务器上有小红书的登录状态就能读
     （那里怎么登录是网页版的事）。手机端不读（`Site::ready` 按 Runner 判断；手机上下好的图集现在只会把第一张存进相册，先不做）。
     测试开关 `CAPTAE_TEST_XHS_ORIGIN=http://127.0.0.1:端口` 把笔记网页改到本机的测试服务上读（只认 127.0.0.1）。
@@ -524,6 +537,7 @@ AI 助手 `download` 的 `start` / `end` / `precise`（秒或「1:23」，错的
 - **登录存储**：不用 Tauri 的 cookie 接口（它会去掉域名前面的点，删不掉 `.youtube.com`、也拿不到子域名的 cookie），桌面端用 objc2 直接读写 `WKWebsiteDataStore(forIdentifier:)`。
   测试版（设了 `CAPTAE_HOME`）的存储标识由数据目录算出来，碰不到正式版的登录状态。`<数据目录>/logins.json` 只记登录过哪些网站和时间，没有 cookie。
 - **判断登录成功**：每秒读一次，这个网站的登录 cookie（YouTube `SAPISID`、B 站 `SESSDATA`、X `auth_token`、Instagram `sessionid`、抖音 / TikTok `sid_tt`……）出现或变了 → 记下、重试等着的任务、关窗。
+  小红书的 `web_session` 访客也有（打开网页十几秒就发，值以 `030037` 开头），这样的不算登录（`login::is_guest`）；不排除的话窗口会自己关掉、显示成已登录。
   打开前就登录着的不自动关，等用户点「完成」；人机验证没有固定的 cookie，也等「完成」。「取消」、红色关闭按钮 = 关窗，任务留在失败。
 - **关窗先卸掉网页**：macOS 上 wry 销毁 webview 时会多 retain 一次，WKWebView 永远不释放，网页在看不见的地方接着跑（抖音验证窗口关了视频还在出声）。
   所以关窗（完成、取消、红色按钮，红色按钮先 `prevent_close`）一律先藏起窗口、停掉页面里的声音和视频、两块 webview 跳到 `about:blank`，
@@ -638,7 +652,7 @@ AI 助手 `download` 的 `start` / `end` / `precise`（秒或「1:23」，错的
   设置「下载」一组的「用显卡加速转换」开着（默认开，`hwEncode`）时 `Job::run` 换成显卡的编码器：macOS `h264_videotoolbox`，Windows 依次试 `h264_nvenc`、`h264_qsv`、`h264_amf`，
   Linux `h264_nvenc`、`h264_vaapi`（`/dev/dri/renderD128` 起找设备，滤镜后面接 `format=nv12,hwupload`；碰上 `-filter_complex` 的拼接不换）。
   第一次用时跑 `ffmpeg -encoders`，列出来的再试编 3 帧（编译时带了 nvenc 不等于有那块显卡，15 秒没好算不能用），结果按 ffmpeg 的路径记住；同时开了几个转换时只试一次。
-  VideoToolbox 的 `-q:v` 只有 Apple 芯片支持（Intel Mac 报 qscale not available，附带的 ffmpeg 也只有 arm64 版），自己指定 x86_64 的 ffmpeg 时试编码过不了，照用 libx264。
+  VideoToolbox 的 `-q:v` 只有 Apple 芯片支持（Intel Mac 报 qscale not available），Intel 版上试编码过不了，照用 libx264。
   画质按 libx264 的 crf 换算（crf 20 → VideoToolbox `-q:v 65`、nvenc `-cq 23`、qsv `-global_quality 23`、amf `-qp_i 21 -qp_p 23`、vaapi `-qp 23`）；另给了码率（剪辑的「码率」）时不加恒定画质。
   实测（20 秒 1080p 真实视频，Apple Silicon，SSIM 对原片）：libx264 crf 20 7.2MB / 0.994 / 2.7 秒；VideoToolbox q65 9.4MB / 0.987 / 1.1 秒，q70 12.9MB / 0.991，q75 15.9MB / 0.993
   （≈ libx264 crf 23 的画质、2.85 倍大）。VideoToolbox 同样大小时画质差一截，取 65：快一倍多、文件大三成、看不出差别。
@@ -835,7 +849,8 @@ AI 助手 `download` 的 `start` / `end` / `precise`（秒或「1:23」，错的
   命中率、两道门、自检在上面都正常，所以 `fp16_embeddings_match_python` 在 Linux arm64 上的线是 0.97（和 int8 那条一样），别处 0.99；
   Linux arm64 只有服务器镜像的 `full` 变体会用到。macOS 上 int8 在压暗的画面上偏得比亮的多（最小 0.951，亮的 0.970），S2 的测试集里暗的画面少，
   在真素材库上重量命中率时要带上夜景、暗场；到时候不够好的话 macOS 也换 fp16（代价：多下 373 MB，两个塔都加载着时内存 1.4 GB 对 0.8 GB）。
-  **没验证到的**：x86_64 的 Mac（Captae 的 Mac 版只发 Apple 芯片的；自己编的话用的是另一份预编译库，int8 在上面对不对没量过，不对的话模型自检会说）；
+  **没验证到的**：x86_64 的 Mac：**Intel 版没有搜画面**。`ort` 没有 x86_64-apple-darwin 的预编译库（编译直接失败），微软从 1.24 起也不出这个平台的动态库，而这里要 1.31 以上（`api-31`）。
+  所以 Intel 版和 Linux、Windows 一样编成运行时加载，安装包里不带库，`runtime_available` 是假，界面和 MCP 上都不出现搜画面。自己从源码编一份 `libonnxruntime.dylib` 放到 `vision/runtime.rs` 找的地方就能用，走 fp16（int8 在上面对不对没量过）；
   老一些的 Apple 芯片（没有 `i8mm` 的 M1）上 int8 的数。
 - **模型自检**（`vision/selfcheck.rs`）：有了上面这件事，模型下好（和改存好）以后、第一次用之前，先拿程序里自带的固定输入各算一遍：四张在代码里画出来的图
   （只用整数算，各平台逐字节相同，不带图片文件：色块风景、像软件界面的、夜里的一排楼、高反差的图形）和四句话（中英各两句），和随程序带的参考向量比
@@ -1209,6 +1224,16 @@ AI 助手页据此显示「已连接 · Claude Desktop · 2 分钟前用过」�
   图片在 `/photo/<n>` 的链接里，没登录时帖子页上不在链接里，按网页上的顺序取这条帖子自己的图（引用帖里的不算）。图片帖的菜单、下载各网站共用（站点模块给 `images`、`note`、`imageMeta`）。
   外部贡献 PR #10（作者 iF2007，2026-12-17 搬进 1.0）：原来一个 `/photo/` 链接都没有时直接回空、上面那段走不到；帖子页的主帖没有自己的帖子链接时
   `note`、`imageMeta` 不像 `owner` 那样用网址兜底（现在三个共用 `postAt`）；图片载完也扫一次（只在 X、小红书）；插件重新加载后旧脚本放进操作栏的按钮跟着拿掉（旧脚本每次扫网页之前先看 `chrome.runtime.id` 还在不在，不在就收起；原来要等它下一次和后台说话失败才收，不点它就一直留着，2026-12-18 Devin 实测）。
+  Instagram 图片帖（2026-12-28 加）：和视频帖同一个位置，菜单和小红书一样是「全部 N 张原图」「只下这一张」。信息流里是 `article`；帖子页和个人主页的弹窗没有 `article`，
+  从分享那一排往上找第一层装着大图的容器，只认 Instagram 图片服务器（`cdninstagram.com`、`fbcdn.net`）上 240 像素以上、不在链接里的图（评论里的动图在 `cdn.fbsbx.com`，有 307 像素宽，按大小分不开）。
+  多图帖的轮播是 `ul`，网页只挂正在看的和相邻的一两张，每张按自己的 `translateX` 算序号，第一个 `li` 是撑总宽度用的。其余几张打开菜单时向 Instagram 自己的接口要
+  （`/api/v1/media/<编号>/info/`，编号由帖子短编号换算，同源、带浏览器里的登录，只读），取每张最大的一档；接口回的文件名和网页上显示的对得上才用。
+  没登录、超时（8 秒）或对不上时只给网页上已经有的几张，菜单里写明尺寸可能小一些、也可能不全。图片和视频混着的帖子：正看着视频时按钮管视频，正看着图片时菜单只列图片，文件名里的序号是它在帖子里的第几张。
+- Threads（2026-12-29 加，站点模块 `threads.js`，没登录时在帖子页、个人主页上实测）：操作栏里分享后面，样子照 X 那种只有图标的（`x`），颜色照旁边的图标，鼠标停上去一层淡底。
+  每条帖子是一个 `[data-pressable-container]`（没有 `article`），引用的帖子在里面再套一个、有自己的操作栏，各管各的；短编号从包着 `<time>` 的链接里取，点开大图的查看器里没有这个链接，看网址。
+  操作栏按样子认（一排 3 个以上带图标的 `[role=button]`、高度不超过 60 像素、取最后一个）：图标的名字跟着界面语言变，多张的帖子里每个视频上的静音按钮也会排成一排。
+  图片在 `<picture>` 里，全部图片都已经在网页上，`srcset` 最大的一档就是上传时的尺寸，不用问接口；看不出正在看哪一张，菜单里每张列一行（和 X 一样）。
+  视频的封面图不在 `<picture>` 里，和下载引擎读回的列表比封面的文件名，知道是第几个。图片和视频混着的帖子，操作栏的按钮交给 Captae 选；每个视频上的浮动按钮组只在视频够宽（240 像素）时出，多张的帖子里常常不到这么宽。
 - 小红书图文笔记（2026-11-28 加）：同一个位置的按钮，菜单是「全部 N 张原图」「只下这一张」（只有一张时是「原图」）。图片从弹窗轮播里读
   （`data-swiper-slide-index`，首尾复制出来的 `swiper-slide-duplicate` 不算），原图是 `sns-img-qc.xhscdn.com/<fileId>`（fileId 从显示的地址里取，`rednotecdn.com` 上的也一样），
   按文件头认格式（服务器常回 `application/octet-stream`）；原图是 HEIC 时换成加 `?imageView2/2/format/jpg/q/95` 的同尺寸 JPEG，都取不到用显示的那一档 webp。
@@ -1243,29 +1268,42 @@ AI 助手页据此显示「已连接 · Claude Desktop · 2 分钟前用过」�
     两个按钮都按「排在谁前面」放（下载排在 `<captae-ximg>` 前面），网页每变一次不会互相挤。尺寸、颜色、悬停照旁边的按钮；一直在那一排里，没有进场动画。
     「在网页上显示下载按钮」关掉时一起收起。调试开关开着时 `<captae-ximg>` 上写 `data-captae-post`。
   - 嵌着 X 长文的帖子不出（出「存成 Markdown」，见下面）。
-  - 引用的帖子没有自己的操作栏，按钮做的是外面这条；要做引用的那条，在它的链接上点右键。
+  - 引用的帖子没有自己的操作栏，按钮做的是外面这条；要做引用的那条，打开它再点（引用框里可能只有前一段，不从那里做）。
   - 找不到操作栏的帖子照旧在右上角（X 自己的按钮左边）浮出「做成图片」胶囊；操作栏里有按钮的帖子（连同它引用的帖子）不再浮出。
   - 实测脚本 `work/x-image-button/t_ximg.py`（Chrome for Testing 加载开发版插件，没登录 X，两条视频帖和它们下面只有文字的回复，16 项）。
-  数据取自 X 给网页嵌入帖子用的公开接口 `cdn.syndication.twimg.com/tweet-result`（不用登录，后台取，头像和配图也由后台取成 data URL）——X 网页 2026 年改版后没有稳定的标记可抓。
+  数据从用户正在看的网页上那条帖子的 DOM 读（`xcard.js` 的 `readCard`，2026-12-29 改）；头像、配图由后台取成 data URL（`fetch-data`，和存成 Markdown 共用）。
+  原来取的是 X 给网页嵌入帖子用的公开接口 `cdn.syndication.twimg.com/tweet-result`，2026-12 起没带签名的请求一律回 403（插件一直报「读不到这条帖子」）；签名由 X 混淆过的脚本算，不去破解，接口的代码整个去掉了。
+  - 新版、旧版（`data-testid`）两套标记都认，认哪条帖子、正文、「显示更多」、引用的帖子和存成 Markdown 用同一套（`x.js`、`article.js`）。旧版只在照着标记写的模拟页上测过。
+    作者名从 `@用户名`（`[dir=ltr]`）往上找；认证的颜色看图标（`#icon-verified-business` 金、`-government` 灰、其他蓝）；头像方的还是圆的看 `.x-avatar` 的圆角；发帖时间从编号算（雪花编号）；
+    赞和回复取按钮 `aria-label` 里的完整数字，没有数字或者只有「1.9K」这种缩写时是 0、不画；链接用网页上显示的字（长的带「…」）。
+  - 引用的帖子的正文、图片只画在引用框里。引用框里 X 只放长帖的前一段，按长度估出来是断开的，末尾加「…」（和存成 Markdown 一样，可能多标）。
+  - 链接卡片：正文外面、里面是整块的 t.co 链接。X 长文（信息流里的卡片，或者右键从打开的长文帖子页做）：画封面和标题，不拿长文开头几段当正文。
+  - 右键点的链接指向的帖子不在这一页上（引用的帖子也算）：网页上没有可读的，提示打开那条帖子再试。
   卡片是一段内联样式的 HTML（样式都挂在 `.xc-root` 下，不会套到部件自己的元素上），放进 SVG `<foreignObject>` 按 3 倍画到 canvas，600 宽的卡片出约 2000 像素宽的 PNG。
-  右下角卡片里预览、换浅色深色（没选过跟网页，选过以后一直用上次选的）、复制图片、下载。超过 280 字的长帖接口只给前一段，从网页上的帖子补全（只要纯文字）。
+  右下角卡片里预览、换浅色深色（没选过跟网页，选过以后一直用上次选的）、复制图片、下载。折叠的长帖先替用户点「显示更多」再读，8 秒没展开就报错、不出半截的图（`content.js` 的 `expandPost`，和存成 Markdown 共用）。
   - 是哪条帖子：`content.js` 的 `postId` 用站点模块 `x.js` 的 `note`（`postOf`），跳过引用帖和它外面那层盖满整块的链接；认不出时只有最外层的帖子用网址里的编号。
     帖子页上引用了别的帖子的主帖，第一个帖子链接是引用帖外层那个（2026-12-02 实测），原来取第一个链接，做出来的是被引用的那条（0.5.0 发版前审查中-1）。
   - 配图（外部贡献 PR #9，2026-12-02 合并，issue #8）：最多 20 张。1–4 张照原来的排法；5–20 张拆成两张一行和三张一行的组合，最多 3 列，每行排满不留缺角。
     卡片上「填满 / 原比例」切换（帖子自己或引用的帖子有图时出现），默认填满，记在 `chrome.storage.local` 的 `xorig`：原比例时单张按原图的宽高比整张画，多张时同一行等高、列宽按各图比例分，比例差太多时退回等宽列加 `object-fit: contain`。
-    浅色深色选过以后记在 `xtheme`。后台拉图最多 6 路同时，超过 4 张时配图取 `name=medium`（最长边 1200，格子小，够画；20 张都取 large 时一条消息可能有几十 MB）。
-    接口给的图比网页上少时，只要接口回的就是这条帖子，从网页上这条帖子取没重复的补上，按网页上的顺序放（同样 6 路同时）；网页上没画出来的图补不到。画布太高时 `rasterize()` 降低倍数，不超过 16000 像素高。
+    浅色深色选过以后记在 `xtheme`。取图最多 6 路同时，超过 4 张时配图取 `name=medium`（最长边 1200，格子小，够画；20 张都取 large 时一条消息可能有几十 MB）。
+    网页上没画出来的图读不到。宽高用网页上写的，没写的（视频封面、旧版网页）量取回来的图。画布太高时 `rasterize()` 降低倍数，不超过 16000 像素高。
   - 译文（2026-11-30 加）：登录 X 以后 X 用 Grok 自动翻译帖子（翻成 X 的界面语言），正文上面一条「翻译自 英语 · 显示原文」（显示原文时只剩「显示翻译」），右边一个「关于自动翻译」。
     没登录时只有一个「显示翻译」，点了弹登录框，这种不算有翻译、不出下面的选项，也不替用户去点。
     这条帖子有翻译条时，卡片里多一行「原文 / 译文 / 双语」：译文只写译文，上面一行小字照抄 X 的「翻译自 英语」；双语是原文在上，下面隔一条线写译文（18px，比原文小一号）。
-    默认跟网页上显示的一样。译文从网页上读（接口里没有），只要纯文字，原文里蓝色的 @某人、#话题、链接在译文里原样出现的照样标蓝。
+    默认跟网页上显示的一样。译文里原文中蓝色的 @某人、#话题、链接原样出现的照样标蓝。
     网页上显示着原文时，选了「译文」「双语」才去读：替用户点一下「显示翻译」，等正文换过来（X 现取译文，最多等 8 秒）读完，再点回去；没读到时提示在 X 上点「显示翻译」再试。
-    显示着译文的长帖，原文同样切到原文读完再切回来补全（原来直接拿网页上的字补，网页上是译文时会把原文换成译文）。
+    网页上显示着译文时，原文同样切过去读完再切回来（`readOther`）；切不过去时只写译文，不给「原文 / 双语」。
     认翻译条不看文字（随 X 的界面语言变）：正文 `[dir=auto].whitespace-pre-wrap` 前面紧挨着的一块，没有链接、图片，有一个不是 X 按钮组件（没有 `data-slot`）的按钮（切换），
     还要有点开对话框的 X 按钮（「关于自动翻译」）或者按钮外面的一段字（「翻译自 英语」，显示译文时才有）。只认这条帖子自己的正文，引用的帖子照旧写原文。
-    实测脚本 `work/xtrans/t_xtrans.py`（Chrome for Testing 加载仓库里的插件，没登录 X）；登录后的两个方向（显示译文时读原文、显示原文时读译文，读完切回去）在 Aside 里登录的 X 上验过。
+    实测脚本 `work/xtrans/t_xtrans.py`（Chrome for Testing 加载仓库里的插件，没登录 X）；登录后的两个方向（显示译文时读原文、显示原文时读译文，读完切回去）在 Aside 里登录的 X 上验过（2026-12-29 改成从网页读以后，只在换上翻译条的模拟页上重测过）。
+  - 从网页上读的实测脚本 `work/ximg-dom/t_dom.py`（17 种情况，和网页截图对照）、`t_edge.py`（不在这一页、展开不了、译文、旧版标记、打开的长文）。
 - 文章存成 Markdown（`lib/article.js`、`lib/zip.js`）：公众号文章（`#js_content`）和 X 长文章（`.x-article-body`；单独的 `/article/` 页从封面图起整栏都算，文章嵌在帖子里的 `/status/` 页整条帖子都算、这条帖子不出「做成图片」，网页上没有时间时日期从帖子编号算）停在上面出「存成 Markdown」，别的网页从右键菜单存
   （取 `<article>`、`<main>` 里段落文字最多的一块）。读排好版的 DOM 转 Markdown（标题、加粗斜体、链接、列表、引用、代码块、表格、图片说明；藏起来的不要），文件头写 YAML（标题、作者、日期、来源）。
+  X 同时在用两套网页，给哪一套由 X 定（2026-12-28 用户群里有人还是旧版，长文存不了）：旧版长文的正文是 `data-testid="twitterArticleRichTextView"`、标题是 `twitter-article-title`（不是 h1，正文里的 h1 是小标题），
+  帖子正文是 `tweetText`，「显示更多」在正文外面，引用的帖子不是 `<article>` 而是一块 `role="link"`。两套都认（`x.js` 的 `ARTICLE_BODY`、`article.js` 的 `quoteOf`）；旧版只在照着这些标记写的模拟页上测过。
+  X 的普通帖子也能存（2026-12-28 加，用户群反馈；原来右键去存报「没找到文章」）：打开一条帖子（`/status/` 页）停在它上面出「存成 Markdown」，信息流里从右键菜单存点的那条（帖子的链接上也有这一项）。
+  从网页上读，不用接口（接口读不到私密帖子、长帖只给前一段；当前账号在网页上看得到的都能存）：正文、图片、视频的封面（链接到帖子）、链接卡片、引用的帖子（写成引用；X 在引用框里只放长帖的前一段、也不给「显示更多」，长度接近 280 时在末尾加「…」链接到原帖，可能多标）；t.co 短链换成 `title` 上原来的地址。
+  折叠的长帖先替用户点「显示更多」再读，8 秒没展开就报错、不存半截；网页上显示着译文时译文和原文都存（切到原文读完再切回来）。信息流里的长文卡片正文不在这一页上，提示打开文章再存。
   有图片时后台把图片取下来（不带 cookie 和来源，微信的图片带了别的网站的来源会被换掉），和 Markdown 一起打成不压缩的 zip（`images/01.jpg`…）；没有图片就是一个 .md。
   完成卡片上还能「只下载 .md」（图片用网上的地址）和「复制 Markdown」。下载走网页上的 `<a download>`，存到浏览器的下载文件夹，不用 `downloads` 权限。
 - 存网页（`lib/snapshot.js`，2026-11-28 加）：右键菜单「把这个网页存下来」，工具栏面板「这个网页」卡片右边「存下 › 存成网页」（Captae 没开、没装时也有）。
@@ -1747,6 +1785,21 @@ assets/               字体（Geist）、上手引导的剧照、站点图标
 **已知的**：关键帧很稀的 MPEG-TS（实测的样片 12 秒里只有两个关键帧），**精确**跳转以后画面那一路解不出帧（mpv 日志里是 h264 缺参考帧），位置报的是声音的；
 这时逐帧前进位置不动、后退一步走 0.2 秒，播放和跳转本身正常。同一个文件从头逐帧、按关键帧跳了以后逐帧都正好一帧；Homebrew 的 libmpv 也一样，是 FFmpeg 的 TS 解封装跳转不准那头的事。关键帧间隔 1 秒的 TS 正常。
 
+### 9.5 外观：跟随系统、浅色、深色（`lib/theme.ts`、`src-tauri/src/theme.rs`，2026-12-29）
+
+颜色和写法的规矩在 `docs/design/README.md` 第 2 节「深色」，这里写怎么接上的。
+
+- **页面**：`lib/theme.ts` 把 `<html>` 的 `data-theme` 设成 `light` 或 `dark`，theme.css 按它换一套变量；affectUI 组件自己也认这个属性。跟随系统时听 `prefers-color-scheme` 的变化。
+  换的那一下给 `<html>` 加 60 毫秒的 `data-theme-snap`，关掉所有过渡，不然各处颜色按各自的时长变，看着是花的。
+  theme.css 没用 `light-dark()` 和 `color-mix()`：macOS 12.3 的 WKWebView 不认。
+- **存在哪**：桌面端是 `settings.json` 的 `theme`（`light` / `dark`，空的是跟随系统，老设置文件没有这一项也是跟随系统）。网页版每个浏览器自己记（localStorage），不写进服务器的设置。
+  插件的三个页面没有开关，跟着系统。
+- **窗口**：页面以外的由 `theme.rs` 管。建主窗口以前先读设置，把窗口的外观和背景色写进配置，打开时不会先闪一下白的；跟随系统时只写背景色，macOS 读 `AppleInterfaceStyle`、Windows 读注册表的 `AppsUseLightTheme`，Linux 等窗口建好再画；在设置里改了，标题栏、系统菜单、选文件的面板跟着换；跟随系统时系统换了，背景色跟着页面走（页面每次定下外观都调 `theme_shown`；macOS 上 tao 的 `ThemeChanged` 会漏、会发旧的，不用它）。
+  主窗口的背景色要等于 `--side`：macOS 上播放器的画面挂着时页面不画底（9.4），露出来的就是它；全屏放着时底色临时是黑的，这时换外观只记下新的颜色，出全屏再换上（`cap_player_set_saved_bg`）。登录窗口的底色和外观也从这里来，里面的网站看到的 `prefers-color-scheme` 跟着 Captae。
+- **第一次画**：`index.html` 和插件的三个 html 里有一小段内联样式，系统是深色时先铺深色，脚本跑起来以后由 `data-theme` 接手。
+  网页版可能选了和系统相反的，构建时另外在 `<head>` 最前面放一个很小的 `assets/theme-boot-*.js`（`vite.web.config.ts`；服务器的内容安全策略不许内联脚本），画第一笔之前就把 `data-theme` 定好。
+- **演示构建**：默认浅色（截图和以前一样），加 `&theme=dark` 看深色，`&theme=system` 跟着系统。
+
 ## 10. 动效
 
 规矩和数值在 `docs/MOTION.md`（代码注释里的「配方 a」「配方 c5」指它的小节）。数值来自 Emil Kowalski《Animations on the Web》课程的曲线和时长，加上对几款参考应用录屏的逐帧实测；
@@ -1829,7 +1882,8 @@ assets/               字体（Geist）、上手引导的剧照、站点图标
 ## 12. 打包
 
 ```
-scripts/build-release.sh         打正式安装包：依次运行下面几步，编译时去掉本机路径
+scripts/build-release.sh         打正式安装包（给这台 Mac 的那种芯片）：依次运行下面几步，编译时去掉本机路径
+scripts/release-macos-intel.sh   发版时打 Intel 版：取 GitHub 的 Intel 机器上编好的 Captae.app，交给 build-release.sh --prebuilt 签名、公证、做 dmg（见下面）
 scripts/fetch-sidecars.sh        准备附带的 yt-dlp（目录版）、deno、ffmpeg / ffprobe、aria2c（从源码编）、libmpv（从源码编）、captae；已经有的跳过，下载的都要校验
 cd apps/desktop/src-tauri && cargo tauri build --config tauri.release.conf.json --bundles app
 scripts/sign-macos.sh            钥匙串里有 Developer ID 证书时：整个 app 重签、签完自检，然后交给 Apple 公证、钉上结果（见下面）
@@ -1851,6 +1905,13 @@ python3 scripts/gen-licenses.py  依赖变了以后重新生成 licenses/rust-cr
 `tauri.release.conf.json` 把附带程序（`externalBin`）、插件文件夹、`licenses/`、`THIRD_PARTY_NOTICES.md` 打进安装包，并且给整个 app 做本地签名：`bundle.macOS` 里
 `"signingIdentity": "-"`、`"hardenedRuntime": false`。没有 Apple 的开发者证书时，不封好整个 app 的签名（只有链接器给主程序加的临时签名、Info.plist 和资源没封），
 从网上下载后打开很可能被说成「已损坏」；hardened runtime 只在公证时有用，本地签名时开着它，yt-dlp 加载不了自己带的 Python 库（没有 Team ID，过不了库校验），deno 也会因为没有 JIT 授权跑不了 JS。
+
+**两种芯片各一个包**（`_aarch64`、`_x64`，不出二合一的 universal：附带程序各带两份，安装包要大一倍）。附带程序都在同一种芯片的机器上准备，不交叉编译（aria2、libmpv 是从源码编的）：
+- Apple 芯片的在维护者的 Mac 上编。Intel 的在 GitHub 的 Intel 机器上编（`release-winlinux.yml` 的 `macos-intel`，公开仓库不收费），跑的是同一个 `build-release.sh`，只做本地签名，
+  `check-bundle.sh` 也在那台 Intel 机器上跑一遍；编出来的 Captae.app 只留作那次运行的产物，不挂到 Release。
+- 证书、公证凭据、更新签名的私钥不放到 GitHub 上：维护者用 `scripts/release-macos-intel.sh <标签>` 取回来，和日志里的提交号、SHA256 对照，再从签名那一步往下做。Apple 芯片的 Mac 上签完自检、检查要跑 Intel 的附带程序，得装 Rosetta。
+- Intel 版和 Apple 芯片版的差别：没有搜画面（6.3）；重新编码用不了 VideoToolbox（第 6 节，退回 libx264）；「更准的对时间」装 `numpy<2`、torch 停在 2.2.2，只用 CPU（`music/align.rs`、`captae_align.py`）。
+  2026-12-28 在 GitHub 的 Intel 机器（macOS 15、Python 3.12）上试过：语音识别和「更准的对时间」的组件都装得上，人声分离、精确对齐、转文字都出了对的结果（3 秒的一句话，分离和对齐各二十几秒，大半是加载模型）。
 
 **libmpv**（播放器用，9.4）：Homebrew 的现成包最低要 macOS 27、只有 arm64，还带着 50 个互相用 `/opt/homebrew` 绝对路径引用的动态库（62.5 MB），不能用。
 `fetch-sidecars.sh` 的 `build_libmpv` 从官方源码包编（mpv 0.42.0、FFmpeg 9.1 的库、libass、FreeType、FriBidi、HarfBuzz、dav1d、libplacebo；meson、ninja 这些工具装进缓存目录里自己的 venv，不动 Homebrew）：
@@ -2045,11 +2106,12 @@ Linux 的附带程序不放 `/usr/bin`：会和系统的 ffmpeg、aria2c 冲突�
 - 走 Captae 的代理设置（`net::effective`），连「不走代理的主机」一起：插件自己的 `.proxy()` 用 `Proxy::all`、不认例外，所以先 `no_proxy()` 清空，
   再用 `configure_client` 按算出来的代理加上（`app_update::with_proxy`，和 `net::build_with` 同一种写法）；读不出系统代理时什么都不设，交给插件自己读。
   插件用的是 reqwest 0.13，桌面端的 Cargo.toml 只为它打开 `socks` 特性（手动填 socks5 时也能用）。请求里没有任何标识用户的东西。
-- latest.json 用 Tauri 的静态格式，四个键。插件先找「系统-架构-安装方式」，所以不写不带安装方式的 `linux-x86_64`，免得 deb 版拿到 AppImage：
+- latest.json 用 Tauri 的静态格式，五个键。插件先找「系统-架构-安装方式」，所以不写不带安装方式的 `linux-x86_64`，免得 deb 版拿到 AppImage：
 
 | 安装方式 | 键 | 更新包 | 怎么装 |
 |---|---|---|---|
 | macOS | `darwin-aarch64-app` | `Captae_<版本>_aarch64.app.tar.gz` | 换掉 `/Applications/Captae.app`；没写权限时系统弹管理员密码框 |
+| macOS（Intel） | `darwin-x86_64-app` | `Captae_<版本>_x64.app.tar.gz` | 同上 |
 | Windows | `windows-x86_64-nsis` | 安装程序本身 `Captae_<版本>_x64-setup.exe` | passive 模式运行（只有进度条，不用点）；装之前 `installer-hooks.nsh` 结束安装目录里的附带程序（浏览器拉起的 captae.exe 也算）、把旧的 captae.exe 挪开（14.7） |
 | Linux AppImage | `linux-x86_64-appimage` | `.AppImage` 本身 | 换掉 `$APPIMAGE` 那个文件 |
 | Linux deb | `linux-x86_64-deb` | `.deb` | Captae 自己装（`app_update.rs` 的 `deb::install`）：`pkexec dpkg -i`，系统弹密码框；没有认证代理时退回 zenity / kdialog 问密码交给 `sudo -S`；用户取消就不装 |
@@ -2121,14 +2183,18 @@ Linux 的附带程序不放 `/usr/bin`：会和系统的 ffmpeg、aria2c 冲突�
 
 ### 15.4 浏览器插件和宿主跟着换
 
-插件是「加载已解压」装的，文件夹在安装包里。Captae 换成新版以后，文件夹里已经是新文件，但浏览器里跑的还是旧代码；浏览器先前拉起的宿主进程也还是旧程序。
+插件是「加载已解压」装的，文件夹在安装包里（macOS、AppImage 是拷出来的一份，见下面）。Captae 换成新版以后，文件夹里已经是新文件，但浏览器里跑的还是旧代码；浏览器先前拉起的宿主进程也还是旧程序。
 - 宿主：桌面端的 `/v1/hello` 回复带上自己的版本，宿主的 `hello` 回复里给插件 `appVersion`。宿主发现桌面端比自己新时，回完手头的消息就退出（`native_host.rs` 的 `stale`），
   插件下次连接时浏览器起的是新程序。只在桌面端比宿主新时退出，不会来回重启。
 - 插件（`background.js` 的 `followApp`）：Captae 比插件新、插件又是「加载已解压」装的（`management.getSelf().installType === "development"`）时，`chrome.runtime.reload()` 从文件夹重新读一次；
-  同一个版本只试一次（`storage.local` 的 `reloadedFor`；换到这一版以后记号清掉，装回旧版再更新一次照样跟）。插件等 hello 的回话最多 10 秒（原来 4 秒：Captae 正忙时宿主要问几次、最多约 7 秒才回，机器很忙时开着的 Captae 会被当成没开，换版本也跟着晚一分钟）。重新加载后还是旧的（用户是从别的文件夹装的），记下 `stale`，工具栏面板里说「插件比 Captae 旧，到扩展程序页面点「重新加载」」并能打开那个页面，
+  同一个版本只试一次（`storage.local` 的 `reloadedFor`；换到这一版以后记号清掉，装回旧版再更新一次照样跟）。重新加载前先看文件夹里的 `manifest.json` 是不是新版（「加载已解压」的插件，浏览器每次都从磁盘读）：拷出来的文件夹要等新版 Captae 打开才更新，原来不看，先换新版、过一会儿才打开的人，仅有的一次机会读到的还是旧文件。插件等 hello 的回话最多 10 秒（原来 4 秒：Captae 正忙时宿主要问几次、最多约 7 秒才回，机器很忙时开着的 Captae 会被当成没开，换版本也跟着晚一分钟）。重新加载后还是旧的（用户是从别的文件夹装的），记下 `stale`，工具栏面板里说「插件比 Captae 旧，到扩展程序页面点「重新加载」」并能打开那个页面，
   桌面端「浏览器插件」页也这么说。网页里的旧部件在插件重新加载后自己拆掉（`content.js` 的 teardown，原来就有）。
 - Linux 的 AppImage：给用户「加载已解压」的插件文件夹原来在 AppImage 的临时挂载点里（`/tmp/.mount_xxx/…`），Captae 一退出就没了。
   改成和宿主一样拷一份到数据目录的 `extension/`（`ext_cmds::stable_extension_dir`），内容变了才重拷，插件从这里重新加载自己。
+- macOS：给用户的原来是 `Captae.app/Contents/Resources/extension`，浏览器选文件夹的窗口把 .app 当成一个文件，灰的、点不进去（2026-12-28 用户群里报的）。按 ⇧⌘G 粘贴 .app 里的位置也不行：那位用户的录屏里，一确认整个窗口就关了，Chrome 不报错、也没装上（原因没查实）。
+  改成打开「浏览器插件」页或者点「安装插件」时拷一份到「影片 › Captae」的 `Captae Extension/`。不放数据目录：它在「资源库」里，选文件夹时默认看不见。
+  没拷过的不在启动时建。以前从 .app 里装上的照样能用，也照样跟着换。
+- 拷出来的这份在启动时先更新、再开本机控制接口：插件从接口听说 Captae 更新了就重新加载，同一版只试一次，晚了会读到旧文件。
 
 ### 15.5 yt-dlp 跟着换
 
@@ -2140,18 +2206,20 @@ Captae 更新带来了更新的 yt-dlp、而 yt-dlp 的自动更新关着（或�
 - macOS：`scripts/build-release.sh` 在钉好公证结果以后，把 Captae.app 原样打成 `target/release/bundle/updater/Captae_<版本>_aarch64.app.tar.gz`
   （Tauri 打包时自己生成的那份在重签之前，不能用；先查没有硬链接，插件用 Rust 的 tar 包解不开硬链接；`COPYFILE_DISABLE`、`--no-mac-metadata` 不打进 ._ 文件和扩展属性），
   用 `scripts/sign-update.sh` 签名，`scripts/check-update-package.sh` 检查（签名；照插件的做法解开以后 codesign、Gatekeeper、公证结果、版本、符号链接数）。
+- macOS 的 Intel 版：`release-winlinux.yml` 的 `macos-intel` 编好以后，`scripts/release-macos-intel.sh <标签>` 取回来走同样的步骤，更新包叫 `Captae_<版本>_x64.app.tar.gz`（第 12 节）。
+  `release-sign-updates.sh` 只传更新包：`Captae_<版本>_aarch64.dmg`、`Captae_<版本>_x64.dmg` 两个安装包都要自己先传到草稿 Release。
 - Windows、Linux：`release-winlinux.yml` 照旧在 GitHub 的机器上打包、检查、挂到草稿 Release，只多在日志里打印每个安装包的 SHA256（`CAPTAE-SHA256` 开头）。
   一个平台没打成就只重打那一个（`only`）；代码总取标签，检查脚本取运行流水线的那个提交，这时签名脚本用 `--run "<第一次> <重打那次>"` 把两次的日志都给它。
   编译器钉在候选包测过的那一版（流水线里的 `RUST`），不跟着 stable 走。
 - `scripts/release-sign-updates.sh <标签>`（维护者的 Mac 上）：下载草稿上的 Windows 安装程序、deb、AppImage，和 CI 日志里的 SHA256 对照，本机签名，
-  生成 latest.json（四个键缺一个就停；`notes` 是 `apps/desktop/release-notes/<版本>.json` 的说明，没有这个文件或者 `i18n.py check --strict` 不过就停），上传 macOS 的更新包、四个 `.sig`、latest.json，再按 GitHub 给每个文件算的 SHA256 生成 `SHA256SUMS.txt`（本机有的逐个对照，不一样就停）。
+  生成 latest.json（五个键缺一个就停，这一版不发 Intel 的话加 `--no-intel`；`notes` 是 `apps/desktop/release-notes/<版本>.json` 的说明，没有这个文件或者 `i18n.py check --strict` 不过就停），上传 macOS 的两个更新包、五个 `.sig`、latest.json，再按 GitHub 给每个文件算的 SHA256 生成 `SHA256SUMS.txt`（本机有的逐个对照，不一样就停）。
   安装包已经在 `target/release/updater-<版本>/` 里、和 Release 上一样的不再下（网慢时可以先用别的办法下好）。只认草稿 Release。
 - 发布前演练：`release-sign-updates.sh <标签> --no-upload --base-url http://127.0.0.1:<端口>` 生成一份指向本机的 latest.json，用本机测试服务和上一版的测试版更新过去。
 - `scripts/check-bundle.sh`、`check-bundle-linux.sh`、`check-bundle-windows.ps1` 各加一项：安装方式标记、更新公钥和 tauri.conf.json 一致、更新地址是正式地址、自带 yt-dlp 的 `version.txt`。
 
 ### 15.7 测试
 
-- 单元测试：`app_update.rs`（文件名、版本比较、装不了的判断、记录的读写）、`ext_cmds.rs`（AppImage 插件文件夹拷贝，只在 Linux 跑）、
+- 单元测试：`app_update.rs`（文件名、版本比较、装不了的判断、记录的读写）、`ext_cmds.rs`（插件文件夹拷贝；拷到「影片」那条只在 macOS 跑）、
   `tools.rs`（自带的和自动更新装的 yt-dlp 哪个新）、`native_host.rs`（hello 带上 Captae 的版本）。
 - 实测用的程序：测试标识、`LSUIElement`、窗口一开始就藏着，更新地址在编译配置里换成本机的 http 测试服务（`dangerousInsecureTransportProtocol` 只在测试编译里开），
   维护者本机的脚本在 `work/updater/`。不在别人正用着的电脑上起会显示窗口的测试版（第 11 节）的规矩一样适用。

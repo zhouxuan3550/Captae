@@ -1,6 +1,6 @@
 # 打进安装包的 Rust 依赖
 
-由 `scripts/gen-licenses.py` 生成（不要手改）：`captae-desktop` 和 `captae-cli` 在 macOS（aarch64）、Windows（x86_64 MSVC）、
+由 `scripts/gen-licenses.py` 生成（不要手改）：`captae-desktop` 和 `captae-cli` 在 macOS（aarch64、x86_64）、Windows（x86_64 MSVC）、
 Linux（x86_64 GNU）上真正编进去的第三方 crate，合成一张表，「平台」一列写只在哪些平台上编进去（「全部」就是三个平台都有），
 不含只在编译时、测试时用的。许可证是「A OR B」的，Captae 有 MIT 就按 MIT、没有就按 Apache-2.0 用（「按」那一列）；
 按这两种用的，版权行列在表里、许可证原文在文末；其余许可证（BSD、ISC、Zlib、MPL-2.0、Unicode-3.0、CDLA-Permissive-2.0……）
@@ -131,7 +131,7 @@ Linux（x86_64 GNU）上真正编进去的第三方 crate，合成一张表，�
 | core-foundation-sys | 0.8.7 | macOS | MIT OR Apache-2.0 | MIT | https://github.com/servo/core-foundation-rs | Copyright (c) 2012-2013 Mozilla Foundation |
 | core-graphics | 0.25.0 | macOS | MIT OR Apache-2.0 | MIT | https://github.com/servo/core-foundation-rs | Copyright (c) 2012-2013 Mozilla Foundation |
 | core-graphics-types | 0.2.0 | macOS | MIT OR Apache-2.0 | MIT | https://github.com/servo/core-foundation-rs | Copyright (c) 2012-2013 Mozilla Foundation |
-| core_detect | 1.0.0 | Windows + Linux | MIT/Apache-2.0 | MIT | https://github.com/thomcc/core_detect | Copyright (c) 2017-2020 The Rust Project Developers |
+| core_detect | 1.0.0 | 全部 | MIT/Apache-2.0 | MIT | https://github.com/thomcc/core_detect | Copyright (c) 2017-2020 The Rust Project Developers |
 | cpufeatures | 0.2.17 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/RustCrypto/utils | Copyright (c) 2020-2025 The RustCrypto Project Developers |
 | cpufeatures | 0.3.1 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/RustCrypto/utils | Copyright (c) 2020-2026 The RustCrypto Project Developers |
 | crc24 | 0.1.6 | 全部 | MIT/Apache-2.0 | MIT | https://github.com/sellibitze/crc24-rs.git | 作者：Sebastian Gesemann |
@@ -148,7 +148,7 @@ Linux（x86_64 GNU）上真正编进去的第三方 crate，合成一张表，�
 | ctor | 1.0.14 | 全部 | Apache-2.0 OR MIT | MIT | https://github.com/mmastrac/linktime | 作者：Matt Mastracci |
 | ctr | 0.9.2 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/RustCrypto/block-modes | Copyright (c) 2018-2022 RustCrypto Developers；Copyright (c) 2018 Artyom Pavlov |
 | curve25519-dalek | 4.1.3 | 全部 | BSD-3-Clause | BSD-3-Clause | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek | Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.；Copyright (c) 2016-2021 Henry de Valence. All rights reserved.；Copyright (c) 2012 The Go Authors. All rights reserved. |
-| curve25519-dalek-derive | 0.1.1 | Windows + Linux | MIT/Apache-2.0 | MIT | https://github.com/dalek-cryptography/curve25519-dalek | — |
+| curve25519-dalek-derive | 0.1.1 | 全部 | MIT/Apache-2.0 | MIT | https://github.com/dalek-cryptography/curve25519-dalek | — |
 | cx448 | 0.1.1 | 全部 | BSD-3-Clause | BSD-3-Clause | https://github.com/dignifiedquire/cx448 | — |
 | daachorse | 3.0.3 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/daac-tools/daachorse | 作者：Koichi Akabe、Shunsuke Kanda |
 | darling | 0.20.11 | 全部 | MIT | MIT | https://github.com/TedDriggs/darling | Copyright (c) 2017 Ted Driggs |
@@ -209,7 +209,7 @@ Linux（x86_64 GNU）上真正编进去的第三方 crate，合成一张表，�
 | fax | 0.2.7 | macOS | MIT | MIT | https://github.com/pdf-rs/fax | Copyright © 2021 The pdf-rs contributers. |
 | fdeflate | 0.3.7 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/image-rs/fdeflate | 作者：The image-rs Developers |
 | ff | 0.13.1 | 全部 | MIT/Apache-2.0 | MIT | https://github.com/zkcrypto/ff | Copyright (c) 2017 Sean Bowe |
-| field-offset | 0.3.6 | Linux | MIT OR Apache-2.0 | MIT | https://github.com/Diggsey/rust-field-offset | Copyright (c) 2016-2021 Diggory Blake, and other contributors. |
+| field-offset | 0.3.8 | Linux | MIT OR Apache-2.0 | MIT | https://github.com/Diggsey/rust-field-offset | Copyright (c) 2016-2021 Diggory Blake, and other contributors. |
 | filetime | 0.2.30 | macOS + Linux | MIT/Apache-2.0 | MIT | https://github.com/alexcrichton/filetime | Copyright (c) 2014 Alex Crichton |
 | flate2 | 1.1.10 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/rust-lang/flate2-rs | Copyright (c) 2014-2026 Alex Crichton |
 | fnv | 1.0.7 | 全部 | Apache-2.0 / MIT | MIT | https://github.com/servo/rust-fnv | Copyright (c) 2017 Contributors |
@@ -307,7 +307,7 @@ Linux（x86_64 GNU）上真正编进去的第三方 crate，合成一张表，�
 | lazy_static | 1.5.0 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/rust-lang-nursery/lazy-static.rs | Copyright (c) 2010 The Rust Project Developers |
 | libc | 0.2.189 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/rust-lang/libc | Copyright (c) The Rust Project Developers |
 | libdbus-sys | 0.2.7 | Linux | Apache-2.0/MIT | MIT | https://github.com/diwic/dbus-rs | Copyright 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors；Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors |
-| libloading | 0.9.1 | Windows + Linux | ISC | ISC | https://github.com/nagisa/rust_libloading/ | Copyright © 2015, Simonas Kazlauskas |
+| libloading | 0.9.1 | 全部 | ISC | ISC | https://github.com/nagisa/rust_libloading/ | Copyright © 2015, Simonas Kazlauskas |
 | libm | 0.2.16 | 全部 | MIT | MIT | https://github.com/rust-lang/compiler-builtins | Copyright (c) 2018 Jorge Aparicio；copyright:；Copyright © 2005-2020 Rich Felker, et al.；Copyright © 1993,2004 Sun Microsystems or；Copyright © 2003-2011 David Schultz or；Copyright © 2003-2009 Steven G. Kargl or；Copyright © 2003-2009 Bruce D. Evans or；Copyright © 2008 Stephen L. Moshier or；Copyright © 2017-2018 Arm Limited |
 | libsqlite3-sys | 0.39.1 | 全部 | MIT | MIT | https://github.com/rusqlite/rusqlite | Copyright (c) 2014 The rusqlite developers |
 | linux-raw-sys | 0.12.1 | Linux | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT | https://github.com/sunfishcode/linux-raw-sys | 作者：Dan Gohman |
@@ -637,8 +637,8 @@ Linux（x86_64 GNU）上真正编进去的第三方 crate，合成一张表，�
 | yasna | 0.6.0 | 全部 | MIT OR Apache-2.0 | MIT | https://github.com/qnighy/yasna.rs | Copyright (c) 2016 Masaki Hara |
 | yoke | 0.8.3 | 全部 | Unicode-3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | Copyright © 2020-2024 Unicode, Inc. |
 | yoke-derive | 0.8.4 | 全部 | Unicode-3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | Copyright © 2020-2024 Unicode, Inc. |
-| zbus | 5.19.0 | Linux | MIT | MIT | https://github.com/z-galaxy/zbus/ | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
-| zbus_macros | 5.19.0 | Linux | MIT | MIT | https://github.com/z-galaxy/zbus/ | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
+| zbus | 5.19.1 | Linux | MIT | MIT | https://github.com/z-galaxy/zbus/ | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
+| zbus_macros | 5.19.1 | Linux | MIT | MIT | https://github.com/z-galaxy/zbus/ | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
 | zbus_names | 4.3.4 | Linux | MIT | MIT | https://github.com/z-galaxy/zbus/ | Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors |
 | zcheapstr | 1.1.0 | Linux | MIT | MIT | https://github.com/z-galaxy/zcheapstr/ | Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors |
 | zerocopy | 0.8.59 | 全部 | BSD-2-Clause OR Apache-2.0 OR MIT | MIT | https://github.com/google/zerocopy | Copyright 2023 The Fuchsia Authors；Copyright 2019 The Fuchsia Authors. |

@@ -11,7 +11,7 @@ import { REVEAL } from "@/lib/os";
 import { Collapse, Icon, TipIcon } from "@/parts";
 import { copyWithToast } from "@/shell/actions";
 import { chooseBrowser, openExtPage, revealPath } from "./act";
-import { browserOf, browserOptions, type ExtStatus } from "./model";
+import { browserOf, browserOptions, inApp, inMovies, type ExtStatus } from "./model";
 
 export function Install({ st, path }: { st: ExtStatus | null; path: string | null }) {
   const b = browserOf(useApp((s) => s.settings?.browser) || "chrome");
@@ -19,6 +19,8 @@ export function Install({ st, path }: { st: ExtStatus | null; path: string | nul
   // 用户自己点过就听用户的；没点过：连上了就收起，没连上就展开
   const [open, setOpen] = useState<boolean | null>(null);
   const shown = open ?? !connected;
+  // macOS：.app 里的东西浏览器选不了，后端拷了一份到「影片 › Captae」；没拷成时给的还是 .app 里的位置，叫人从访达拖
+  const copied = inMovies(path);
 
   return (
     <section className="cp-sec">
@@ -66,12 +68,12 @@ export function Install({ st, path }: { st: ExtStatus | null; path: string | nul
               <span className="n num">3</span>
               <div>
                 <b>{t("点「加载已解压的扩展程序」，选中这个文件夹")}</b>
-                <p>{t("插件就在 Captae 里，不用另外下载")}</p>
+                <p>{copied ? t("在「影片 › Captae」里。侧边栏没有「影片」的话，把它从访达直接拖进扩展程序页") : inApp(path) ? t("选文件夹的窗口点不进 Captae，把它从访达直接拖进扩展程序页") : t("插件就在 Captae 里，不用另外下载")}</p>
                 <div className="cp-path">
                   <span className="mono" title={path || undefined}>
                     {path === null ? "…" : path || t("找不到插件文件夹，重新安装 Captae 试试")}
                   </span>
-                  <TipIcon size="sm" icon={Copy01Icon} label={t("复制位置")} disabled={!path} onClick={() => path && copyWithToast(path, t("已复制"), t("在「加载已解压的扩展程序」里粘贴这个位置"))} />
+                  <TipIcon size="sm" icon={Copy01Icon} label={t("复制位置")} disabled={!path} onClick={() => path && copyWithToast(path, t("已复制"), copied ? t("在选文件夹的窗口里按 ⇧⌘G，再粘贴这个位置") : t("在「加载已解压的扩展程序」里粘贴这个位置"))} />
                   <TipIcon size="sm" icon={Folder01Icon} label={t(REVEAL)} disabled={!path} onClick={() => path && revealPath(path)} />
                 </div>
               </div>

@@ -166,7 +166,7 @@ body {
 }
 @media (hover: hover) and (pointer: fine) {
   .xp-row:hover {
-    background: var(--hover);
+    background: rgba(var(--k), 0.04);
   }
 }
 .xp-th {
@@ -299,14 +299,14 @@ body {
   padding: 0 4px 0 6px;
   border: 0;
   border-radius: 6px;
-  background: var(--hover);
+  background: rgba(var(--k), 0.06);
   color: var(--ink-2);
   font-size: 11.5px;
   transition: background-color var(--t-hover) ease;
 }
 @media (hover: hover) and (pointer: fine) {
   .xp-q:hover {
-    background: var(--select);
+    background: rgba(var(--k), 0.1);
   }
 }
 .xp-q:focus-visible,
@@ -483,7 +483,7 @@ body {
 }
 @media (hover: hover) and (pointer: fine) {
   .xp-entry:hover {
-    background: #fafafa;
+    background: var(--row-hover);
   }
 }
 .xp-entry:focus-visible {
@@ -637,7 +637,7 @@ body {
   gap: 12px;
   padding: 10px 12px 10px 14px;
   border-radius: 12px;
-  background: rgba(0, 0, 0, 0.04);
+  background: rgba(var(--k), 0.04);
   font-size: 13px;
   font-weight: 560;
 }
@@ -649,7 +649,7 @@ body {
   letter-spacing: 0.08em;
   color: var(--ink);
   background: var(--card);
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 0 0 0.5px rgba(var(--k), 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
   user-select: all;
 }
 .xp-err {

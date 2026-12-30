@@ -265,8 +265,8 @@ impl Job<'_> {
  * 画质按 libx264 的 crf 换算。实测（20 秒 1080p 真实视频，Apple Silicon，SSIM 对原片）：libx264 crf 20 7.2MB 0.994、2.7 秒；
  * VideoToolbox -q:v 65 9.4MB 0.987、1.1 秒，-q:v 70 12.9MB 0.991，-q:v 75 15.9MB 0.993（≈ libx264 crf 23 的画质、2.85 倍大）。
  * VideoToolbox 同样大小时画质比 libx264 差一截，所以取 65：快一倍多、文件大三成、画质看不出差（设置里写「文件稍大」）。
- * `-q:v` 只有 Apple 芯片上的 VideoToolbox 支持（Intel Mac 上报 qscale not available，附带的 ffmpeg 也只有 arm64 版；
- * 用户自己指定了 x86_64 的 ffmpeg 时试编码就过不了，照用 libx264）。
+ * `-q:v` 只有 Apple 芯片上的 VideoToolbox 支持（Intel Mac 上报 qscale not available，
+ * 试编码过不了，照用 libx264）。
  * 用到的地方：素材库的转换、嵌字幕、精确剪、拼接、剪出这一句，还有下载完转成 MP4（比如 YouTube 的 VP9）、只下一段的截取、预设里的转换；
  * 不在素材库任务里的（下载、预设）换回普通编码时只记日志。
  * nvenc、qsv、amf、vaapi 这台 Mac 上试不了，按各自常用的恒定画质参数写，第一次用之前 1 帧试编码（`video_encoder`），编不了的照样退回 libx264。
@@ -539,6 +539,25 @@ fn set_arg(v: &mut Vec<String>, k: &str, val: &str) {
     }
 }
 
+/// H.264 的 4:2:0 画面宽高都要是双数：有的视频是单数（853×480 这种），直接编码 ffmpeg 会报「width not divisible by 2」、一个字节都写不出来。
+/// 重新编码成 H.264、宽或高又是单数时，裁掉最边上那一列（行）。缩放过的（`scale=-2:高`）宽度一定是双数，只看要的高度
+pub(crate) fn even_size(args: &mut Vec<String>, info: &Probe) {
+    const CROP: &str = "crop=trunc(iw/2)*2:trunc(ih/2)*2";
+    let is_odd = |n: Option<u32>| n.is_some_and(|n| n % 2 == 1);
+    let vf = args.iter().position(|a| a == "-vf").filter(|i| i + 1 < args.len());
+    let odd = match vf.and_then(|i| args[i + 1].strip_prefix("scale=-2:")) {
+        Some(h) => is_odd(h.parse().ok()),
+        None => is_odd(info.width) || is_odd(info.height),
+    };
+    if !odd || !args.iter().any(|a| a == "libx264") {
+        return;
+    }
+    match vf {
+        Some(i) => args[i + 1] = format!("{},{CROP}", args[i + 1]),
+        None => args.extend(["-vf".into(), CROP.into()]),
+    }
+}
+
 /// 目标格式 + 画质 → (扩展名, 编码参数)。每种编码的「画质」旋钮不一样：
 /// H.264 / VP9 调 crf，ProRes 换档位（LT / 422 / HQ），MP3 调 VBR 档，AAC 调码率，图片调质量。
 /// FLAC / WAV / PNG 是无损的，画质选项不起作用。
@@ -596,6 +615,7 @@ pub async fn convert_with(tools: &Toolbox, src: &Path, format: &str, out_dir: Op
             args.extend(["-vf".into(), format!("scale=-2:{h}")]);
         }
     }
+    even_size(&mut args, &info);
     let out = convert_out_path(src, format, out_dir)?;
     let pre = vec!["-i".to_string(), src.display().to_string()];
     Job { tools, duration: info.duration, extra }.run(&pre, &args, &out, on).await?;
@@ -722,6 +742,7 @@ pub async fn trim(tools: &Toolbox, src: &Path, o: &TrimOpts, out_dir: Option<&Pa
         if let Some(b) = o.bitrate_kbps {
             mid.extend(["-b:v".into(), format!("{b}k")]);
         }
+        even_size(&mut mid, &info);
     } else if has_video {
         mid.extend(["-c:v", "copy"].map(String::from));
     }
@@ -975,7 +996,8 @@ pub async fn burn_subtitles(tools: &Toolbox, video: &Path, subs: &Path, on: impl
         Some(f) => format!("subtitles='{esc}':force_style='FontName={f}'"),
         None => format!("subtitles='{esc}'"),
     };
-    let mid: Vec<String> = ["-vf", &vf, "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"].iter().map(|s| s.to_string()).collect();
+    let mut mid: Vec<String> = ["-vf", &vf, "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"].iter().map(|s| s.to_string()).collect();
+    even_size(&mut mid, &info);
     let r = Job { tools, duration: info.duration, extra: vec![] }.run(&["-i".into(), video.display().to_string()], &mid, &out, on).await;
     let _ = tokio::fs::remove_file(&tmp).await;
     r?;
@@ -1594,6 +1616,33 @@ mod tests {
         assert!(!concat_compatible(&[v(640, 25.0, true), v(640, 30.0, true)]));
         assert!(!concat_compatible(&[v(640, 25.0, true), v(640, 25.0, false)]));
     }
+    /// 宽高是单数的视频（853×480）：精确剪、转成 MOV 都要编得出来，画面裁成双数
+    #[tokio::test]
+    async fn odd_size_reencodes() {
+        let d = std::env::temp_dir().join(format!("captae-odd-{}", crate::util::stamp()));
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("odd.mkv");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=161x91:rate=10:duration=2", "-c:v", "ffv1", "-pix_fmt", "yuv444p"])
+            .arg(&src)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("没有 ffmpeg，跳过");
+            return;
+        }
+        let tools = Toolbox::default();
+        let cut = trim(&tools, &src, &TrimOpts { start: 0.5, end: 1.5, precise: true, ..Default::default() }, None, vec![], |_| {}).await.unwrap();
+        let mov = convert(&tools, &src, "MOV", None, vec![], |_| {}).await.unwrap();
+        let small = convert_with(&tools, &src, "MOV", None, &ConvertOpts { height: Some(45), ..Default::default() }, vec![], |_| {}).await.unwrap();
+        assert_eq!(probe(&tools, &small).await.unwrap().height, Some(44), "要的高度是单数");
+        for f in [cut, mov] {
+            let i = probe(&tools, &f).await.unwrap();
+            assert_eq!((i.width, i.height), (Some(160), Some(90)), "{}", f.display());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn trim_labels() {
         assert_eq!(trim_label(0.0), "0.00");
