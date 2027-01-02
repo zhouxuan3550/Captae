@@ -9,7 +9,7 @@ import { useDelayed } from "@/lib/hooks";
 import { notify } from "@/lib/notify";
 import { shortPath, targetName, tidyJson, type AgentInfo, type ConfigPlan, type ConfigWritten } from "./model";
 
-export type WriteClient = "claude" | "cursor";
+export type WriteClient = "claude" | "cursor" | "codex";
 
 /** start(client) 开始；busy 是「正在看要改什么」超过 300ms（不到 300ms 的不转圈，配方 1.10）；dialog 放进页面里。
  *  onWritten：真的写进去了（或者本来就一模一样）以后调用 */
@@ -82,7 +82,7 @@ export function useConfigWriter(info: AgentInfo | null, onWritten?: (client: Wri
             {shortPath(shown.p.path, info)}
           </div>
           <div className="k">{t("合并进去的内容")}</div>
-          <CodeBlock code={tidyJson(shown.p.snippet)} copyable={false} wrap maxHeight={200} />
+          <CodeBlock language={shown.client === "codex" ? "toml" : "json"} code={shown.client === "codex" ? shown.p.snippet : tidyJson(shown.p.snippet)} copyable={false} wrap maxHeight={200} />
           <ul className="cp-plan-notes">
             {notes.map((n) => (
               <li key={n}>{n}</li>

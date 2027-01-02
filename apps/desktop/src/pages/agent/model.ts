@@ -37,11 +37,11 @@ export type Client = {
   connected: boolean;
 };
 
-/** agent_info：用户目录、三个保存位置、两个客户端的配置文件、MCP 命令、Skill 全文 */
+/** agent_info：用户目录、三个保存位置、各客户端的配置文件、MCP 命令、Skill 全文 */
 export type AgentInfo = {
   home?: string;
   dirs?: Partial<Record<"movies" | "music" | "pictures" | "shares", string>>;
-  configs?: Partial<Record<"claude" | "cursor", string>>;
+  configs?: Partial<Record<"claude" | "cursor" | "codex", string>>;
   mcpCommand?: string;
   skill?: string;
 };
@@ -126,8 +126,8 @@ export function clientNote(c: Client, label: (tool: string) => string): string {
 
 /* ---------------- 连接你的 AI 助手 ---------------- */
 
-export type Target = "claude" | "cursor" | "code" | "skill";
-export const TARGET_NAME: Record<Target, string> = { claude: "Claude Desktop", cursor: "Cursor", code: "Claude Code", skill: N_("其他 AI 助手") };
+export type Target = "claude" | "cursor" | "code" | "codex" | "skill";
+export const TARGET_NAME: Record<Target, string> = { claude: "Claude Desktop", cursor: "Cursor", code: "Claude Code", codex: "Codex", skill: N_("其他 AI 助手") };
 /** 显示用的名字：产品名原样，「其他 AI 助手」按界面语言 */
 export const targetName = (x: Target): string => tAny(TARGET_NAME[x]);
 
@@ -136,6 +136,9 @@ export const tidyJson = (s: string) => s.replace(/\[\n\s+((?:"[^"\n]*",\n\s+)*"[
 
 /** 配置文件里要有的那一段（和 core mcp.rs server_entry 一样） */
 export const configJson = (cmd: string) => tidyJson(JSON.stringify({ mcpServers: { captae: { command: cmd, args: ["mcp", "--stdio"] } } }, null, 2));
+
+/** Codex config.toml 里的配置段（和 core mcp.rs toml_snippet 一样） */
+export const configToml = (cmd: string) => `[mcp_servers.captae]\ncommand = ${JSON.stringify(cmd)}\nargs = ["mcp", "--stdio"]`;
 
 /** 命令行里的一个参数：有空格或特殊字符就加单引号 */
 export const shq = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);

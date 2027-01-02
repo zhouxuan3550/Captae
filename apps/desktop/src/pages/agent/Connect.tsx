@@ -11,7 +11,7 @@ import { useApp } from "@/lib/store";
 import { copyWithToast } from "@/shell/actions";
 import { exportSkill, mcpCommandOf, setMcpOn } from "./act";
 import { useConfigWriter } from "./ConfigWrite";
-import { claudeCodeLine, clientName, clientNote, configJson, normTool, shortPath, shq, targetName, toolLabel, type AgentInfo, type Client, type Target } from "./model";
+import { claudeCodeLine, clientName, clientNote, configJson, configToml, normTool, shortPath, shq, targetName, toolLabel, type AgentInfo, type Client, type Target } from "./model";
 
 /* ---------------- 允许使用 + 连上来的 AI 助手 ---------------- */
 
@@ -55,12 +55,13 @@ export function Access({ on, clients }: { on: boolean; clients: Client[] | null 
 
 /* ---------------- 连接你的 AI 助手 ---------------- */
 
-const HINT: Record<"claude" | "cursor", Key> = {
+const HINT: Record<"claude" | "cursor" | "codex", Key> = {
   claude: N_("在 Claude Desktop 的「设置 › 开发者 › 编辑配置」里合并进去，或者点「一键写入」。改完要重启 Claude Desktop。"),
   cursor: N_("也可以在 Cursor 的「设置 › MCP」里添加，或者点「一键写入」。改完要重启 Cursor。"),
+  codex: N_("在 Codex 的配置文件里合并进去，或者点「一键写入」。改完要重启 Codex。"),
 };
 
-const TARGETS: Target[] = ["claude", "cursor", "code", "skill"];
+const TARGETS: Target[] = ["claude", "cursor", "code", "codex", "skill"];
 
 export function Connect({ info }: { info: AgentInfo | null }) {
   const [target, setTarget] = useState<Target>(() => {
@@ -78,15 +79,17 @@ export function Connect({ info }: { info: AgentInfo | null }) {
   };
 
   let body;
-  if (target === "claude" || target === "cursor") {
+  if (target === "claude" || target === "cursor" || target === "codex") {
     const path = info?.configs?.[target];
+    const isToml = target === "codex";
+    const snippet = isToml ? configToml(cmd) : configJson(cmd);
     body = (
       <>
-        <CodeBlock language="json" filename={path ? shortPath(path, info) : name} code={configJson(cmd)} copyable={false} />
+        <CodeBlock language={isToml ? "toml" : "json"} filename={path ? shortPath(path, info) : name} code={snippet} copyable={false} />
         <div className="cp-connect-foot">
           <p>{t(HINT[target])}</p>
           <div className="acts">
-            <Button variant="secondary" size="sm" className="cp-pill" onClick={() => copyWithToast(configJson(cmd), t("已复制"), t("粘贴到 {name} 的配置文件里", { name }))}>
+            <Button variant="secondary" size="sm" className="cp-pill" onClick={() => copyWithToast(snippet, t("已复制"), t("粘贴到 {name} 的配置文件里", { name }))}>
               {t("复制")}
             </Button>
             <Button size="sm" className="cp-pill" loading={writer.busy} onClick={() => writer.start(target)}>

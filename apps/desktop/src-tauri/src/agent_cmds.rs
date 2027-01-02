@@ -33,7 +33,11 @@ pub fn agent_info(app: AppHandle, st: State<App>) -> R<Value> {
     Ok(json!({
         "home": home(&app)?,
         "dirs": {"movies": p.movies, "music": p.music, "pictures": p.pictures, "shares": p.shares},
-        "configs": {"claude": config_path(&app, "claude")?, "cursor": config_path(&app, "cursor")?},
+        "configs": {
+            "claude": config_path(&app, "claude")?,
+            "cursor": config_path(&app, "cursor")?,
+            "codex": config_path(&app, "codex")?,
+        },
         "mcpCommand": mcp_command(),
         "skill": SKILL_MD,
     }))

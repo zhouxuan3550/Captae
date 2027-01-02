@@ -294,6 +294,7 @@ let nextTask = 700;
 const CONFIGS = {
   claude: `${HOME}/Library/Application Support/Claude/claude_desktop_config.json`,
   cursor: `${HOME}/.cursor/mcp.json`,
+  codex: `${HOME}/.codex/config.toml`,
 };
 const entry = { command: CMD, args: ["mcp", "--stdio"] };
 
@@ -310,13 +311,14 @@ export const agentHandlers: Record<string, MockHandler> = {
   },
   mcp_status: () => ({ now: Date.now(), clients: clients() }),
   mcp_config_plan: ({ client }) => {
-    const path = CONFIGS[client as "claude" | "cursor"];
+    const path = CONFIGS[client as "claude" | "cursor" | "codex"];
     if (!path) throw new Error(`不支持的客户端：${client}`);
     const exists = client === "claude";
+    const snippet = client === "codex" ? `[mcp_servers.captae]\ncommand = ${JSON.stringify(CMD)}\nargs = ["mcp", "--stdio"]` : JSON.stringify({ mcpServers: { captae: entry } }, null, 2);
     return {
       path,
       exists,
-      snippet: JSON.stringify({ mcpServers: { captae: entry } }, null, 2),
+      snippet,
       previous: null,
       unchanged: written.has(client),
       others: exists ? ["filesystem", "github"] : [],
@@ -324,7 +326,7 @@ export const agentHandlers: Record<string, MockHandler> = {
   },
   mcp_config_write: async ({ client }) => {
     await sleep(500);
-    const path = CONFIGS[client as "claude" | "cursor"];
+    const path = CONFIGS[client as "claude" | "cursor" | "codex"];
     const unchanged = written.has(client);
     written = new Set([...written, client]);
     return { path, backup: client === "claude" && !unchanged ? path + ".bak" : null, unchanged };

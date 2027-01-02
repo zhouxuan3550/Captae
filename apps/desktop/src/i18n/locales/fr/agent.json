@@ -261,5 +261,6 @@
   "命令行": "Ligne de commande",
   "搜字幕里说的话": "Rechercher ce qui est dit dans les sous-titres",
   "读一条素材的逐句字幕": "Lire les sous-titres d’un élément ligne par ligne",
-  "按画面内容找镜头": "Trouver des plans d’après ce qu’ils montrent"
+  "按画面内容找镜头": "Trouver des plans d’après ce qu’ils montrent",
+  "在 Codex 的配置文件里合并进去，或者点「一键写入」。改完要重启 Codex。": "Fusionnez ceci dans le fichier de configuration de Codex ou cliquez sur « Ajouter automatiquement ». Redémarrez Codex ensuite."
 }

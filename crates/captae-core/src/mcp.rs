@@ -242,6 +242,8 @@ fn pretty_client(n: &str) -> String {
         "Claude Desktop".into()
     } else if l.contains("cursor") {
         "Cursor".into()
+    } else if l.contains("codex") {
+        "Codex".into()
     } else if l.contains("pi") {
         "Pi Agent".into()
     } else {
@@ -454,9 +456,10 @@ pub fn client_status(data: &Path, now: i64) -> Vec<ClientStatus> {
 ///   商店版 / MSIX 版的 Claude 读的是包里的虚拟目录（`%LOCALAPPDATA%\Packages\Claude_<发布者>\LocalCache\Roaming\Claude\`），
 ///   那里已经有配置文件时写那一份；Linux（官方没有 Linux 版，社区打包的照 Electron 的惯例）`$XDG_CONFIG_HOME/Claude/`，默认 `~/.config/Claude/`
 /// - Cursor：三个平台都是 `~/.cursor/mcp.json`（Windows 是 `%USERPROFILE%\.cursor\mcp.json`）
+/// - Codex：优先 `$CODEX_HOME/config.toml`（绝对路径时），否则三个平台都是 `~/.codex/config.toml`
 pub fn client_config_path(client: &str, home: &Path) -> Option<PathBuf> {
     const CLAUDE: &str = "claude_desktop_config.json";
-    // 传进来的就是这个用户的主目录时，才用环境变量里的 %APPDATA% / %LOCALAPPDATA% / XDG_CONFIG_HOME（测试时 home 是临时目录）
+    // 传进来的就是这个用户的主目录时，才用环境变量里的 %APPDATA% / %LOCALAPPDATA% / XDG_CONFIG_HOME / CODEX_HOME（测试时 home 是临时目录）
     let real = home == crate::util::home_dir();
     let env_dir = |k: &str| real.then(|| std::env::var_os(k)).flatten().map(PathBuf::from).filter(|p| p.is_absolute());
     match client {
@@ -476,6 +479,7 @@ pub fn client_config_path(client: &str, home: &Path) -> Option<PathBuf> {
             env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("Claude").join(CLAUDE)
         }),
         "cursor" => Some(home.join(".cursor").join("mcp.json")),
+        "codex" => Some(env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex")).join("config.toml")),
         _ => None,
     }
 }
@@ -522,9 +526,302 @@ pub fn merge_config(existing: &str, entry: &Value) -> Result<String> {
     Ok(s)
 }
 
+fn is_toml_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
+
+/// 生成 Codex config.toml 里的 `[mcp_servers.captae]` 片段（用 JSON 字符串转义，完全符合 TOML 基本字符串规范）
+fn toml_snippet(entry: &Value) -> Result<String> {
+    let cmd = entry.get("command").and_then(Value::as_str).unwrap_or("");
+    let args = entry
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let cmd_s = serde_json::to_string(cmd)?;
+    let args_s = args.iter().map(|s| serde_json::to_string(s)).collect::<std::result::Result<Vec<_>, _>>()?.join(", ");
+    Ok(format!("[mcp_servers.captae]\ncommand = {cmd_s}\nargs = [{args_s}]"))
+}
+
+/// 去掉 TOML 行尾 `#` 注释（忽略引号里的 `#`）
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_dq = false;
+    let mut in_sq = false;
+    let mut esc = false;
+    for (i, ch) in line.char_indices() {
+        if in_dq {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_dq = false;
+            }
+        } else if in_sq {
+            if ch == '\'' {
+                in_sq = false;
+            }
+        } else {
+            match ch {
+                '"' => in_dq = true,
+                '\'' => in_sq = true,
+                '#' => return &line[..i],
+                _ => {}
+            }
+        }
+    }
+    line
+}
+
+/// 解析 TOML 表头 `[a.b."c"]`，返回表路径各段；`[[...]]` 返回 `is_array = true`
+fn parse_toml_header(line: &str) -> Option<(Vec<String>, bool)> {
+    let s = strip_toml_comment(line).trim();
+    if !s.starts_with('[') || !s.ends_with(']') {
+        return None;
+    }
+    let (inner, is_array) = if s.starts_with("[[") && s.ends_with("]]") && s.len() >= 4 {
+        (&s[2..s.len() - 2], true)
+    } else {
+        (&s[1..s.len() - 1], false)
+    };
+    let mut segs = Vec::new();
+    let mut cur = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            ' ' | '\t' => {}
+            '.' => {
+                if cur.is_empty() {
+                    return None;
+                }
+                segs.push(std::mem::take(&mut cur));
+            }
+            '"' => {
+                let mut q = String::from('"');
+                let mut esc = false;
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    q.push(c);
+                    if esc {
+                        esc = false;
+                    } else if c == '\\' {
+                        esc = true;
+                    } else if c == '"' {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return None;
+                }
+                let decoded: String = serde_json::from_str(&q).ok()?;
+                cur.push_str(&decoded);
+            }
+            '\'' => {
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    cur.push(c);
+                }
+                if !closed {
+                    return None;
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        segs.push(cur);
+    }
+    (!segs.is_empty()).then_some((segs, is_array))
+}
+
+/// 跟踪多行三引号字符串（`"""` / `'''`），避免正文里的 `[...]` 被误判成 TOML 表头
+fn advance_multiline(line: &str, state: &mut Option<&'static str>) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(delim) = *state {
+            if delim == "\"\"\"" && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if line[i..].starts_with(delim) {
+                *state = None;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'#' {
+            break;
+        }
+        if line[i..].starts_with("\"\"\"") {
+            *state = Some("\"\"\"");
+            i += 3;
+        } else if line[i..].starts_with("'''") {
+            *state = Some("'''");
+            i += 3;
+        } else if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if bytes[i] == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+struct TomlInspect {
+    captae_span: Option<(usize, usize)>,
+    previous: Option<Value>,
+    unchanged: bool,
+    others: Vec<String>,
+}
+
+fn inspect_toml(text: &str, entry: &Value) -> Result<TomlInspect> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut multiline: Option<&'static str> = None;
+    let mut current_table: Vec<String> = Vec::new();
+    let mut captae_start: Option<usize> = None;
+    let mut captae_end: Option<usize> = None;
+    let mut others: Vec<String> = Vec::new();
+    let mut captae_body: Vec<(String, String)> = Vec::new();
+    let mut has_captae_subtable = false;
+
+    for (idx, &raw) in lines.iter().enumerate() {
+        let was_multi = multiline.is_some();
+        if !was_multi {
+            if let Some((segs, is_array)) = parse_toml_header(raw) {
+                if captae_start.is_some() && captae_end.is_none() {
+                    captae_end = Some(idx);
+                }
+                if !is_array && segs.first().map(String::as_str) == Some("mcp_servers") {
+                    if let Some(name) = segs.get(1) {
+                        if name == "captae" {
+                            if segs.len() == 2 {
+                                if captae_start.is_some() {
+                                    bail!(tr!("这个配置文件里已经有自定义格式的 captae 设置，Captae 没有改动它。请用「复制」手动合并"));
+                                }
+                                captae_start = Some(idx);
+                            } else {
+                                has_captae_subtable = true;
+                            }
+                        } else if !others.contains(name) {
+                            others.push(name.clone());
+                        }
+                    }
+                }
+                current_table = segs;
+                continue;
+            }
+            let cleaned = strip_toml_comment(raw).trim();
+            if !cleaned.is_empty() {
+                if let Some((k, v)) = cleaned.split_once('=') {
+                    let key = k.trim().trim_matches('"').trim_matches('\'');
+                    let val = v.trim();
+                    if current_table.len() == 1 && current_table[0] == "mcp_servers" {
+                        if key == "captae" {
+                            bail!(tr!("这个配置文件里已经有自定义格式的 captae 设置，Captae 没有改动它。请用「复制」手动合并"));
+                        } else if !others.iter().any(|x| x == key) {
+                            others.push(key.to_string());
+                        }
+                    } else if captae_start.is_some() && captae_end.is_none() {
+                        captae_body.push((key.to_string(), val.to_string()));
+                    }
+                }
+            }
+        }
+        advance_multiline(raw, &mut multiline);
+    }
+    if multiline.is_some() {
+        bail!(tr!("这个配置文件的 TOML 语法有未闭合的字符串，Captae 没有改动它。请先手动修好，或者用「复制」自己粘贴"));
+    }
+
+    let captae_span = captae_start.map(|start| {
+        let mut end = captae_end.unwrap_or(lines.len());
+        while end > start + 1 && lines[end - 1].trim().is_empty() {
+            end -= 1;
+        }
+        (start, end)
+    });
+
+    let previous = captae_span.map(|_| {
+        let mut obj = serde_json::Map::new();
+        for (k, v) in &captae_body {
+            if let Ok(parsed) = serde_json::from_str::<Value>(v) {
+                obj.insert(k.clone(), parsed);
+            } else if v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2 {
+                obj.insert(k.clone(), Value::String(v[1..v.len() - 1].to_string()));
+            } else {
+                obj.insert(k.clone(), Value::String(v.clone()));
+            }
+        }
+        Value::Object(obj)
+    });
+    let unchanged = !has_captae_subtable && previous.as_ref() == Some(entry);
+    Ok(TomlInspect { captae_span, previous, unchanged, others })
+}
+
+/// 把 `[mcp_servers.captae]` 合并进 Codex 的 `config.toml`，保留其余注释、表项与其他 MCP 服务器。
+pub fn merge_toml_config(existing: &str, entry: &Value) -> Result<String> {
+    let info = inspect_toml(existing, entry)?;
+    let snippet = toml_snippet(entry)?;
+    let crlf = existing.contains("\r\n");
+    let nl = if crlf { "\r\n" } else { "\n" };
+    if let Some((start, end)) = info.captae_span {
+        let lines: Vec<&str> = existing.lines().collect();
+        let mut out: Vec<String> = Vec::with_capacity(lines.len() + 3);
+        out.extend(lines[..start].iter().map(|s| (*s).to_string()));
+        out.extend(snippet.lines().map(str::to_string));
+        out.extend(lines[end..].iter().map(|s| (*s).to_string()));
+        let mut joined = out.join(nl);
+        joined.push_str(nl);
+        Ok(joined)
+    } else if existing.trim().is_empty() {
+        Ok(format!("{snippet}{nl}"))
+    } else {
+        let trimmed = existing.trim_end_matches(&['\r', '\n'][..]);
+        let snip = if crlf { snippet.replace('\n', "\r\n") } else { snippet };
+        Ok(format!("{trimmed}{nl}{nl}{snip}{nl}"))
+    }
+}
+
 pub fn plan_config(path: &Path, entry: &Value) -> Result<ConfigPlan> {
     let exists = path.exists();
     let text = if exists { std::fs::read_to_string(path)? } else { String::new() };
+    if is_toml_path(path) {
+        let info = inspect_toml(&text, entry)?;
+        return Ok(ConfigPlan {
+            path: path.to_path_buf(),
+            exists,
+            snippet: toml_snippet(entry)?,
+            unchanged: info.unchanged,
+            previous: info.previous,
+            others: info.others,
+        });
+    }
     let m = parse_config(&text)?;
     let servers = m.get("mcpServers").and_then(Value::as_object);
     let previous = servers.and_then(|s| s.get("captae")).cloned();
@@ -555,7 +852,7 @@ pub fn write_config(path: &Path, entry: &Value) -> Result<ConfigWritten> {
         return Ok(ConfigWritten { path: path.to_path_buf(), backup: None, unchanged: true });
     }
     let old = if plan.exists { std::fs::read_to_string(path)? } else { String::new() };
-    let new = merge_config(&old, entry)?;
+    let new = if is_toml_path(path) { merge_toml_config(&old, entry)? } else { merge_config(&old, entry)? };
     let dir = path.parent().ok_or_else(|| anyhow!(tr!("配置文件路径不对")))?;
     std::fs::create_dir_all(dir)?;
     let backup = if plan.exists {
@@ -898,6 +1195,7 @@ mod tests {
         };
         assert_eq!(rel, want);
         assert_eq!(client_config_path("cursor", home).unwrap(), home.join(".cursor").join("mcp.json"));
+        assert_eq!(client_config_path("codex", home).unwrap(), home.join(".codex").join("config.toml"));
         assert!(client_config_path("nope", home).is_none());
         // Windows：MSIX 版 Claude 的虚拟目录里已经有配置文件时写那一份
         if cfg!(windows) {
@@ -912,5 +1210,50 @@ mod tests {
         assert!(text.contains(r#""command": "C:\\Program Files\\Captae\\captae.exe""#), "{text}");
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["mcpServers"]["captae"]["command"], r"C:\Program Files\Captae\captae.exe");
+    }
+
+    #[test]
+    fn codex_toml_plan_and_write() {
+        let home = tempfile::tempdir().unwrap();
+        let p = client_config_path("codex", home.path()).unwrap();
+        let entry = server_entry("/Applications/Captae.app/Contents/MacOS/captae");
+
+        // 新建 ~/.codex/config.toml
+        let plan = plan_config(&p, &entry).unwrap();
+        assert!(!plan.exists && !plan.unchanged && plan.others.is_empty());
+        assert!(plan.snippet.starts_with("[mcp_servers.captae]\n"));
+        let w = write_config(&p, &entry).unwrap();
+        assert!(w.backup.is_none() && !w.unchanged);
+        assert!(write_config(&p, &entry).unwrap().unchanged);
+
+        // 已有注释、模型配置和其他 MCP 服务器：保留原貌并备份 .bak
+        let orig = "# Codex settings\nmodel = \"gpt-5\"\n\n[mcp_servers.github]\ncommand = \"npx\"\nargs = [\"-y\", \"github\"]\n\n[mcp_servers.captae]\ncommand = \"old-captae\"\nargs = [\"mcp\"]\n\n[projects.\"/tmp/demo\"]\ntrust_level = \"trusted\"\n";
+        std::fs::write(&p, orig).unwrap();
+        let plan = plan_config(&p, &entry).unwrap();
+        assert!(plan.exists && !plan.unchanged);
+        assert_eq!(plan.others, vec!["github".to_string()]);
+        assert_eq!(plan.previous, Some(json!({"command": "old-captae", "args": ["mcp"]})));
+        let w = write_config(&p, &entry).unwrap();
+        assert_eq!(std::fs::read_to_string(w.backup.unwrap()).unwrap(), orig);
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("# Codex settings\nmodel = \"gpt-5\""));
+        assert!(text.contains("[mcp_servers.github]\ncommand = \"npx\""));
+        assert!(text.contains("command = \"/Applications/Captae.app/Contents/MacOS/captae\""));
+        assert!(text.contains("[projects.\"/tmp/demo\"]\ntrust_level = \"trusted\""));
+        assert!(!text.contains("old-captae"));
+        assert!(plan_config(&p, &entry).unwrap().unchanged);
+
+        // 已有内联 [mcp_servers] captae = {...}：安全拒绝，原文件不动
+        let inline = "[mcp_servers]\ncaptae = { command = \"old\" }\n";
+        std::fs::write(&p, inline).unwrap();
+        assert!(write_config(&p, &entry).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), inline);
+
+        // Windows 路径反斜杠正确转义
+        let win = merge_toml_config("", &server_entry(r"C:\Program Files\Captae\captae.exe")).unwrap();
+        assert!(win.contains(r#"command = "C:\\Program Files\\Captae\\captae.exe""#), "{win}");
+
+        // pretty_client 识别 Codex
+        assert_eq!(pretty_client("codex-cli"), "Codex");
     }
 }

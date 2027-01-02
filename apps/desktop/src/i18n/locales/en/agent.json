@@ -258,5 +258,6 @@
   "命令行": "Command line",
   "搜字幕里说的话": "Search what's said in subtitles",
   "读一条素材的逐句字幕": "Read an item's timed subtitles",
-  "按画面内容找镜头": "Find shots by what they show"
+  "按画面内容找镜头": "Find shots by what they show",
+  "在 Codex 的配置文件里合并进去，或者点「一键写入」。改完要重启 Codex。": "Merge this into your Codex config file, or click “Add automatically”. Restart Codex afterwards."
 }
