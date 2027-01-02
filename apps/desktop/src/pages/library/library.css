@@ -122,6 +122,42 @@
 .cp-preview img[data-on] {
   opacity: 1;
 }
+/* 悬停帧扫预览：直接覆盖主封面并即时切换，不加过渡防拖影；底部 2px 极细扫帧进度线 */
+.cp-tile-media .lib-scrub-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 1;
+  transition: none;
+  pointer-events: none;
+}
+.lib-scrub-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+.lib-scrub-bar > i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.92);
+  transform-origin: left center;
+}
+.lib-grid[data-selecting] .lib-scrub-img,
+.lib-grid[data-selecting] .lib-scrub-bar {
+  display: none;
+}
+:root[data-theme="dark"] .cp-tile-media {
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
 .lib-preview img {
   opacity: 0;
   transition: opacity 300ms var(--ease-out-quint);

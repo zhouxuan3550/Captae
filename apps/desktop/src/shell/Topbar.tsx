@@ -16,10 +16,18 @@ const below = (a: HTMLElement | null, b: HTMLElement | null) => !!a && !!b && b.
  *  fitKey：标题以外还有什么会让宽度变（状态里的数、「筛选」按钮上的字），变了重新量 */
 export function Topbar({ title, sub, mid, end, fit, fitKey }: { title: ReactNode; sub?: ReactNode; mid?: ReactNode; end?: ReactNode; fit?: boolean; fitKey?: string }) {
   const bar = useRef<HTMLElement>(null);
+  const measureRef = useRef<() => void>(() => undefined);
   const hasSub = sub != null && sub !== "";
+  const titleKey = typeof title === "string" ? title : "";
+  const subKey = typeof sub === "string" ? sub : "";
+
+  // 仅在 fitKey 或文本变化时重新测量，不销毁重建 ResizeObserver
   useLayoutEffect(() => {
     const el = bar.current;
-    if (!el || !fit) return;
+    if (!el || !fit) {
+      measureRef.current = () => undefined;
+      return;
+    }
     const h1 = el.querySelector<HTMLElement>(":scope > h1");
     const midEl = el.querySelector<HTMLElement>(":scope > .mid");
     const endEl = el.querySelector<HTMLElement>(":scope > .end");
@@ -40,17 +48,24 @@ export function Topbar({ title, sub, mid, end, fit, fitKey }: { title: ReactNode
       mark("data-rows", true);
       tryLevels(() => !below(h1, midEl));
     };
+    measureRef.current = measure;
     measure();
-    const ro = new ResizeObserver(measure);
+  }, [fit, hasSub, fitKey, titleKey, subKey]);
+
+  // ResizeObserver 与字体就绪监听只随 fit 生命周期挂载一次
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el || !fit) return;
+    const ro = new ResizeObserver(() => measureRef.current());
     ro.observe(el);
     // 字体是后到的（Geist 随程序打包，异步加载）：到了以后宽度会变
     let live = true;
-    void document.fonts?.ready.then(() => live && measure());
+    void document.fonts?.ready.then(() => live && measureRef.current());
     return () => {
       live = false;
       ro.disconnect();
     };
-  }, [fit, hasSub, fitKey, typeof title === "string" ? title : "", typeof sub === "string" ? sub : ""]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fit]);
   return (
     <header ref={bar} className="cp-topbar" data-fit={fit || undefined} data-tauri-drag-region>
       <h1 data-tauri-drag-region>{title}</h1>

@@ -36,6 +36,7 @@ import { fetchAsset, knownAsset, useHidden, useLibrary } from "./library/data";
 import { CueHits } from "./library/CueHits";
 import { FrameHits } from "./library/FrameHits";
 import type { SideTab } from "./library/player/Side";
+import { wakeHole } from "./library/player/hole";
 import { Workspace, type BigMode } from "./library/player/Workspace";
 import { Detail } from "./library/Detail";
 import { GridSkeleton, Tile } from "./library/Grid";
@@ -306,6 +307,7 @@ export function Library() {
     setKbdPick(kbd);
     setPicked((L) => (L.includes(id) ? L.filter((x) => x !== id) : [...L, id]));
   }, []);
+  const onPick = useCallback((a: Asset) => togglePick(a.id), [togglePick]);
   const clearPicks = useCallback(() => {
     setPicked([]);
     setSelectMode(false);
@@ -670,21 +672,24 @@ export function Library() {
       }}
     >
       <div ref={gridRef} className="cp-grid lib-grid" role="listbox" aria-label={t("素材")} aria-multiselectable={selecting} data-selecting={selecting || undefined} data-kbd={kbdPick || undefined}>
-        {shown.map((a) => (
-          <Tile
-            key={a.id}
-            a={a}
-            selected={selecting ? picked.includes(a.id) : selected?.id === a.id}
-            pick={picked.indexOf(a.id) + 1}
-            numbered={numbered}
-            progress={progressOf.get(a.id) ?? null}
-            focusable={a.id === focusId}
-            onPress={onPress}
-            onPick={(x) => togglePick(x.id)}
-            onOpen={onOpen}
-            onKey={onTileKey}
-          />
-        ))}
+        {shown.map((a) => {
+          const pick = picked.indexOf(a.id) + 1;
+          return (
+            <Tile
+              key={a.id}
+              a={a}
+              selected={selecting ? pick > 0 : selected?.id === a.id}
+              pick={pick}
+              numbered={pick > 0 && numbered}
+              progress={progressOf.get(a.id) ?? null}
+              focusable={a.id === focusId}
+              onPress={onPress}
+              onPick={onPick}
+              onOpen={onOpen}
+              onKey={onTileKey}
+            />
+          );
+        })}
       </div>
     </ContextMenu>
   ) : filters.q && (cueN > 0 || frameN > 0 || frameBusy) ? null : (
@@ -868,6 +873,8 @@ export function Library() {
               initial={reduce ? { opacity: 0 } : { transform: "translateX(110%)", opacity: 0 }}
               animate={{ transform: "translateX(0%)", opacity: 1, transition: { duration: 0.2, ease: [0.165, 0.84, 0.44, 1] } }}
               exit={reduce ? { opacity: 0, transition: { duration: 0.15, ease: EASE } } : { transform: "translateX(110%)", opacity: 0, transition: { duration: 0.15, ease: EASE } }}
+              onUpdate={() => wakeHole()}
+              onAnimationComplete={() => wakeHole()}
             >
               {detail(() => setSheet(false))}
             </motion.aside>

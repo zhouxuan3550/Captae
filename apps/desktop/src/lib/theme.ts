@@ -5,13 +5,25 @@
 //   - 网页版：这个浏览器自己的偏好（prefs.ts），不进服务器的设置：同一台服务器，手机和电脑可以各用各的；
 //   - 插件的几个页面：一律跟随系统。
 // 官网（site/）和安装包背景不引用这个文件，一直是浅色。
+import { native, platform } from "./bridge";
 import { getPref, setPref } from "./prefs";
+import { WEB } from "@/web/env";
 
 export type Theme = "system" | "light" | "dark";
 
 const dark = matchMedia("(prefers-color-scheme: dark)");
+const reduceTransparency = matchMedia("(prefers-reduced-transparency: reduce)");
 let picked: Theme = "system";
 let shown: ((dark: boolean) => void) | undefined;
+
+/** macOS 原生桌面端且未开启「降低透明度」时启用侧栏真实毛玻璃（native.m 的 CapVibrancyView） */
+function syncVibrancy() {
+  const root = document.documentElement;
+  if (platform === "mac" && native && !WEB && !reduceTransparency.matches) root.dataset.vibrancy = "1";
+  else delete root.dataset.vibrancy;
+}
+syncVibrancy();
+reduceTransparency.addEventListener("change", syncVibrancy);
 
 /** 桌面端：每次定下来显示哪种外观都告诉窗口，窗口的底色跟着页面走（src-tauri/src/theme.rs 的 theme_shown） */
 export const onShown = (f: (dark: boolean) => void) => {

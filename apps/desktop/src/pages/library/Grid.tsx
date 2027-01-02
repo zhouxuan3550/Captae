@@ -2,13 +2,18 @@
 // 文件不在了时封面变淡、第二行写「文件已经不在了」；在跑的处理（转换、字幕……）在封面底边画一条细进度。
 // 动效（配方 j1）：悬停只让描边出现（opacity 150ms ease），不抬起不放大；按下 scale(.98)；
 // 多选的圆圈悬停或键盘聚焦时淡入，勾上时勾从 .5 放大到 1（100ms，不从 0 开始）；选中高亮即时，不过渡。
-import { memo, useCallback, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { fileSrc } from "@/lib/bridge";
 import { FileIcon, SiteIcon } from "@/parts";
-import { useWave } from "./data";
+import { useHoverFrames, useWave } from "./data";
 import { dayLabel, isAudio, isImage, isVideo, isWeb, metaFmt, siteKey, siteName, type Asset } from "./model";
+
+const canHoverScrub = () =>
+  typeof window !== "undefined" &&
+  window.matchMedia("(hover: hover) and (pointer: fine)").matches &&
+  !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* ---------------- 波形 ---------------- */
 
@@ -92,6 +97,56 @@ export type TileProps = {
 };
 
 export const Tile = memo(function Tile({ a, selected, pick, numbered, progress, focusable, onPress, onPick, onOpen, onKey }: TileProps) {
+  // 视频卡片悬停 220ms 后按需启用帧扫预览（复用后端磁盘帧缓存；多选模式与减少动效下禁用）
+  const [armed, setArmed] = useState(false);
+  const [scrubIdx, setScrubIdx] = useState(-1);
+  const hoverTimer = useRef(0);
+  const hoverFrac = useRef(0);
+  const canScrub = isVideo(a) && a.exists;
+  const scrubFrames = useHoverFrames(canScrub ? a : null, armed, 8);
+
+  useEffect(() => {
+    if (!scrubFrames) return;
+    // 预热当前悬停卡片的 8 张极小预览帧到浏览器解码缓存，左右扫帧零闪烁
+    for (const p of scrubFrames) {
+      const im = new Image();
+      im.src = fileSrc(p);
+    }
+    const idx = Math.min(scrubFrames.length - 1, Math.max(0, Math.floor(hoverFrac.current * scrubFrames.length)));
+    setScrubIdx(idx);
+  }, [scrubFrames]);
+
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+
+  const onMediaEnter = (e: MouseEvent<HTMLDivElement>) => {
+    if (!canScrub || !canHoverScrub()) return;
+    if (e.currentTarget.closest("[data-selecting]")) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    hoverFrac.current = rect.width > 0 ? Math.min(0.999, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0;
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => setArmed(true), 220);
+  };
+
+  const onMediaMove = (e: MouseEvent<HTMLDivElement>) => {
+    if (!canScrub) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const frac = Math.min(0.999, Math.max(0, (e.clientX - rect.left) / rect.width));
+    hoverFrac.current = frac;
+    if (scrubFrames) {
+      const idx = Math.min(scrubFrames.length - 1, Math.max(0, Math.floor(frac * scrubFrames.length)));
+      setScrubIdx((prev) => (prev === idx ? prev : idx));
+    }
+  };
+
+  const onMediaLeave = () => {
+    window.clearTimeout(hoverTimer.current);
+    setArmed(false);
+    setScrubIdx(-1);
+  };
+
+  const scrubSrc = armed && scrubFrames && scrubIdx >= 0 ? fileSrc(scrubFrames[scrubIdx]) : "";
+
   return (
     <div
       className="cp-tile lib-tile"
@@ -106,8 +161,14 @@ export const Tile = memo(function Tile({ a, selected, pick, numbered, progress, 
       onDoubleClick={() => a.exists && onOpen(a)}
       onKeyDown={(e) => onKey(a, e)}
     >
-      <div className="cp-tile-media" data-kind={a.type}>
+      <div className="cp-tile-media" data-kind={a.type} onMouseEnter={onMediaEnter} onMouseMove={onMediaMove} onMouseLeave={onMediaLeave}>
         <Cover a={a} />
+        {scrubSrc && <img className="lib-scrub-img" src={scrubSrc} alt="" draggable={false} decoding="async" data-on="" />}
+        {scrubSrc && scrubFrames && (
+          <span className="lib-scrub-bar" aria-hidden>
+            <i style={{ transform: `scaleX(${((scrubIdx + 1) / scrubFrames.length).toFixed(4)})` }} />
+          </span>
+        )}
         {a.dur && <span className="dur">{a.dur}</span>}
         <span
           className="lib-pick"

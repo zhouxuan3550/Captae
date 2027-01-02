@@ -557,7 +557,7 @@ export function Downloads() {
             title={t("下载§侧栏、顶栏里的页面名（Downloads）")}
             sub={sub}
             fit
-            fitKey={`${lists.run.length + subs.run.length}|${lists.done.length + subs.done.length}|${lists.fail.length + subs.fail.length}|${running.length}|${decimal(speed, 1)}|${act.length}|${allPaused}`}
+            fitKey={`${lists.run.length + subs.run.length}|${lists.done.length + subs.done.length}|${lists.fail.length + subs.fail.length}|${running.length}|${speed > 0 ? decimal(speed, 1).length : 0}|${act.length}|${allPaused}`}
             mid={
               <SegmentedControl
                 aria-label={t("下载列表")}

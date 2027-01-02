@@ -145,6 +145,7 @@ if [[ "$ID" != "-" ]]; then
   try "ffmpeg" "^ffmpeg version" "$C/MacOS/ffmpeg" -version
   try "ffprobe" "^ffprobe version" "$C/MacOS/ffprobe" -version
   try "aria2c" "^aria2 version" "$C/MacOS/aria2c" --version
+  try "whisper-cli" "whisper\.cpp version:" "$C/MacOS/whisper-cli" --version
   # libmpv：编一个小程序（scripts/mpvload.c），和 app 用同一个证书签、开 hardened runtime，由它来加载。库校验、缺符号、缺依赖都在这里露出来
   if [[ -f "$C/Frameworks/libmpv.2.dylib" ]]; then
     if clang -arch "$arch" -O1 -o "$home/mpvload" "$(dirname "$0")/mpvload.c" 2>/dev/null && codesign --force --options runtime --timestamp -s "$ID" "$home/mpvload" 2>/dev/null; then

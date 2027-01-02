@@ -119,6 +119,10 @@ VKHEADERS_URL="https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/
 VKHEADERS_SHA256="cbaf687d3c59b9666fe080e7f8396b6b4f4d344a768ee6b337c59852f4526b68"
 # 编 libmpv 用的工具（装进缓存目录里的 venv）：版本写死
 LIBMPV_TOOLS="meson==1.9.1 ninja==1.13.2 Jinja2==3.1.6 MarkupSafe==3.0.4 glad2==2.0.8"
+# whisper.cpp（本机语音转文字，MIT）：静态编译 whisper-cli，Apple Silicon 内嵌 Metal 着色器，只动态依赖系统库与框架
+WHISPER_VER="1.9.6"
+WHISPER_URL="https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v$WHISPER_VER.tar.gz"
+WHISPER_SHA256="7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445"
 CACHE="${CAPTAE_SIDECAR_CACHE:-$ROOT/target/sidecar-cache}"
 FORCE=0
 [[ "${1:-}" == "--force" ]] && FORCE=1
@@ -444,6 +448,71 @@ if [[ $FORCE == 1 || ! -f "$BIN/libmpv/libmpv.2.dylib" || "$(cat "$BIN/libmpv.ve
   echo "$LIBMPV_ID" >"$BIN/libmpv.version"
 fi
 
+# ---------- whisper-cli（whisper.cpp 源码静态编译，arm64 内嵌 Metal 着色器） ----------
+build_whisper() {
+  local work="$CACHE/whisper-build-$TRIPLE" jobs log metal_flags
+  jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  for c in clang clang++ cmake; do
+    command -v "$c" >/dev/null || { echo "编 whisper-cli 缺少 ${c}（Xcode 命令行工具：xcode-select --install；cmake：brew install cmake）" >&2; exit 1; }
+  done
+  rm -rf "$work"
+  mkdir -p "$work/src" "$work/build"
+  echo "  下载 whisper.cpp $WHISPER_VER 源码包 …"
+  fetch "$WHISPER_URL" "whisper.cpp-$WHISPER_VER.tar.gz" "$WHISPER_SHA256"
+  tar -xf "$CACHE/whisper.cpp-$WHISPER_VER.tar.gz" -C "$work/src"
+  log="$work/build.log"
+  echo "  编译 whisper-cli（日志：${log}）…"
+  if [[ "$ARCH" == arm64 ]]; then
+    metal_flags=(-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
+  else
+    metal_flags=(-DGGML_METAL=OFF)
+  fi
+  (
+    # 屏蔽 Homebrew 头文件/库路径，防止混入 libomp、SDL2、ffmpeg 等动态库
+    unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH PKG_CONFIG_PATH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS OBJCFLAGS
+    export MACOSX_DEPLOYMENT_TARGET="$MACOS_MIN"
+    export CC=/usr/bin/clang CXX=/usr/bin/clang++ OBJC=/usr/bin/clang
+    flags="-O2 -mmacosx-version-min=$MACOS_MIN -ffile-prefix-map=$work/src=/whisper-src -ffile-prefix-map=$work/build=/whisper-build"
+    set -x
+    cmake -S "$work/src/whisper.cpp-$WHISPER_VER" -B "$work/build" \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN" \
+      -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+      -DCMAKE_C_FLAGS="$flags" \
+      -DCMAKE_CXX_FLAGS="$flags" \
+      -DBUILD_SHARED_LIBS=OFF \
+      -DWHISPER_BUILD_EXAMPLES=ON \
+      -DWHISPER_BUILD_TESTS=OFF \
+      -DWHISPER_BUILD_SERVER=OFF \
+      -DWHISPER_SDL2=OFF \
+      -DWHISPER_FFMPEG=OFF \
+      -DWHISPER_CURL=OFF \
+      -DGGML_OPENMP=OFF \
+      -DGGML_CCACHE=OFF \
+      -DGGML_NATIVE=OFF \
+      -DGGML_ACCELERATE=ON \
+      "${metal_flags[@]}" || exit 1
+    cmake --build "$work/build" --target whisper-cli -j"$jobs" || exit 1
+    set +x
+  ) >"$log" 2>&1 || { echo "编译 whisper-cli 失败，最后 40 行：" >&2; tail -40 "$log" >&2; exit 1; }
+  install -m 755 "$work/build/bin/whisper-cli" "$work/whisper-cli"
+  strip "$work/whisper-cli"
+  codesign --force --sign - "$work/whisper-cli"
+  echo "$WHISPER_ID" >"$work/whisper-cli.version"
+}
+WHISPER_ID="whisper.cpp-$WHISPER_VER arch-$ARCH macos-$MACOS_MIN"
+if [[ $FORCE == 1 || ! -x "$BIN/whisper-cli-$TRIPLE" || "$(cat "$BIN/whisper-cli.version" 2>/dev/null)" != "$WHISPER_ID" ]]; then
+  echo "准备 whisper-cli $WHISPER_VER …"
+  mkdir -p "$CACHE"
+  if [[ $FORCE == 1 || "$(cat "$CACHE/whisper-build-$TRIPLE/whisper-cli.version" 2>/dev/null)" != "$WHISPER_ID" ]]; then
+    build_whisper
+  else
+    echo "  用缓存里编好的（$CACHE/whisper-build-$TRIPLE）"
+  fi
+  install -m 755 "$CACHE/whisper-build-$TRIPLE/whisper-cli" "$BIN/whisper-cli-$TRIPLE"
+  echo "$WHISPER_ID" >"$BIN/whisper-cli.version"
+fi
+
 # ---------- captae 命令行 ----------
 echo "编译 captae 命令行 …"
 (cd "$ROOT" && cargo build --release -p captae-cli --quiet)
@@ -457,7 +526,7 @@ if [[ -x /usr/bin/sandbox-exec ]]; then
   nobrew=(/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))')
 fi
 echo "检查 …"
-for tool in yt-dlp deno ffmpeg ffprobe aria2c captae; do
+for tool in yt-dlp deno ffmpeg ffprobe aria2c whisper-cli captae; do
   f="$BIN/$tool-$TRIPLE"
   [[ $tool == yt-dlp ]] && f="$BIN/yt-dlp/yt-dlp_macos"
   # yt-dlp、deno 带着官方的签名，不动；其他的没有签名，加本地签名（Apple Silicon 上没签名的程序运行不了）
@@ -494,6 +563,14 @@ weak="$(nm -m "$a" | awk '$1 == "(undefined)" && $2 == "weak" {print $4}' | tr '
 n="$(strings -a "$a" | grep -E '/Users/[^/[:space:]]+/' | grep -c -v '/Users/Shared/' || true)"
 [[ "${n:-0}" == 0 ]] || { echo "  aria2c 里有 $n 处本机主目录的路径（里面有用户名）" >&2; exit 1; }
 echo "  aria2c 只动态依赖系统的库：$(otool -L "$a" | tail -n +2 | awk '{print $1}' | xargs -n1 basename | tr '\n' ' ')"
+
+# whisper-cli 是这里静态编译的：只动态依赖系统自带的库和框架（arm64 内嵌 Metal 着色器），没有本机主目录路径
+w="$BIN/whisper-cli-$TRIPLE"
+bad="$(otool -L "$w" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/Library/)' || true)"
+[[ -z "$bad" ]] || { echo "  whisper-cli 动态依赖了系统以外的库：$(tr '\n' ' ' <<<"$bad")" >&2; exit 1; }
+n="$(strings -a "$w" | grep -E '/Users/[^/[:space:]]+/' | grep -c -v '/Users/Shared/' || true)"
+[[ "${n:-0}" == 0 ]] || { echo "  whisper-cli 里有 $n 处本机主目录的路径（里面有用户名）" >&2; exit 1; }
+echo "  whisper-cli 只动态依赖系统的库和框架（$(awk -v b="$(stat -f %z "$w")" 'BEGIN { printf "%.1f", b / 1000000 }') MB）：$(otool -L "$w" | tail -n +2 | awk '{print $1}' | xargs -n1 basename | tr '\n' ' ')"
 
 # libmpv 也是这里编的：只动态依赖系统自带的库（FFmpeg 的库、libass 这些都在它里面），没有弱引用的系统函数，没有本机主目录的路径；
 # 在看不到 Homebrew 的环境里真的加载一次、建一个 mpv 实例（scripts/mpvload.c；缺一个符号、少一个库都加载不了）

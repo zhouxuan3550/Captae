@@ -40,6 +40,12 @@ let cut: [HTMLElement, "before" | "self"][] = [];
 let frame: HTMLElement | null = null;
 let raf = 0;
 let ro: ResizeObserver | null = null;
+let mo: MutationObserver | null = null;
+let onWake: (() => void) | null = null;
+let onTransStart: ((e: Event) => void) | null = null;
+/** 突发追踪剩余帧数：连续 IDLE_FRAMES 帧位置无变化即停止 rAF，静止时 0Hz */
+const IDLE_FRAMES = 12;
+let burstLeft = 0;
 
 type Rect = { x: number; y: number; w: number; h: number; vh: number; fill: boolean; wait: boolean };
 /** 上一次量到的（连同要开洞的几层在哪）：没变就不重算洞的路径 */
@@ -124,9 +130,31 @@ function send(r: Rect): Promise<unknown> | null {
 function tick() {
   raf = 0;
   if (!el) return;
+  const prevClip = lastClip;
+  const prevSent = sent;
   follow();
-  raf = requestAnimationFrame(tick);
+  // 全屏钉住时由 AppKit autoresizingMask 接管，停泵 0Hz
+  if (pinned && !unpinning) {
+    burstLeft = 0;
+    return;
+  }
+  if (lastClip !== prevClip || sent !== prevSent) {
+    burstLeft = IDLE_FRAMES;
+  } else {
+    burstLeft = Math.max(0, burstLeft - 1);
+  }
+  if (burstLeft > 0) raf = requestAnimationFrame(tick);
 }
+
+/** 唤醒突发位置追踪（静止 IDLE_FRAMES 帧后自动停止至 0Hz）。
+ *  供 ResizeObserver、过渡/动画、以及 motion/react 浮卡动画的 onUpdate 调用 */
+export function wakeHole(frames = IDLE_FRAMES) {
+  if (!el) return;
+  if (pinned && !unpinning && el.dataset.fill != null) return;
+  burstLeft = Math.max(burstLeft, frames);
+  if (!raf) raf = requestAnimationFrame(tick);
+}
+
 /** 量一次；原生层已经可以跟着走了就把新位置发过去 */
 const follow = () => {
   const r = measure();
@@ -147,15 +175,18 @@ const follow = () => {
       const now = measure();
       // 等的过程中又进了全屏：照旧钉着
       if (now && !now.fill) void send(now);
+      wakeHole();
     });
     return;
   }
   void send(r);
 };
 
-/** 版式刚换（进、出全屏）：马上量一次、报一次，不等下一帧。看得见的窗口里每帧本来就量，这是给窗口没在画的时候兜底
- *  （被完全挡住、在别的桌面上：那时没有帧，原生层会一直停在老地方） */
-export const refitHole = () => follow();
+/** 版式刚换（进、出全屏）：马上量一次、报一次，不等下一帧，并唤醒短突发以跟完后续帧 */
+export const refitHole = () => {
+  follow();
+  wakeHole();
+};
 
 /** 画面那一块挂上了。placed 在原生层第一次摆到位以后调（这之前页面还盖着封面，免得中间露一下别的）。返回摘掉时要调的函数 */
 export function mountHole(node: HTMLElement, placed: () => void): () => void {
@@ -189,6 +220,7 @@ export function mountHole(node: HTMLElement, placed: () => void): () => void {
       // 再等两帧：原生视图的位置在主线程上改完，下一帧才上屏
       afterFrames(2, () => mine === epoch && el === node && placed()),
     );
+    wakeHole();
   };
   // 换地方：原生层先留在老地方，等网页把新画面画出来（老地方已经盖回去、新地方垫着封面）再挪。
   // 原生层挪得比网页快：网页量到新位置的那一帧自己还没上屏，马上挪的话老地方会空几帧，露出窗口的底色
@@ -198,11 +230,28 @@ export function mountHole(node: HTMLElement, placed: () => void): () => void {
     sent = "";
     begin();
   }
-  ro = new ResizeObserver(follow);
+  onWake = () => {
+    follow();
+    wakeHole();
+  };
+  // 仅当会影响布局/定位的容器触发 CSS 过渡（如侧栏收起展开、面板宽度/位移）时才唤醒突发追踪，忽略按钮悬停等无关过渡
+  onTransStart = (e: Event) => {
+    const t = e.target;
+    if (!(t instanceof HTMLElement)) return;
+    if (t.contains(node) || t.matches(".cp-window, .cp-side, .cp-main, .cp-detail")) wakeHole(24);
+  };
+  ro = new ResizeObserver(onWake);
   ro.observe(node);
   cut.forEach(([a]) => ro?.observe(a));
-  window.addEventListener("resize", follow);
-  raf = requestAnimationFrame(tick);
+  const winEl = document.querySelector<HTMLElement>(".cp-window");
+  if (winEl) ro.observe(winEl);
+  mo = new MutationObserver(onWake);
+  mo.observe(node, { attributes: true, attributeFilter: ["data-fill", "style", "class"] });
+  if (winEl) mo.observe(winEl, { attributes: true, attributeFilter: ["data-side", "data-snap", "class", "style"] });
+  window.addEventListener("resize", onWake);
+  window.addEventListener("scroll", onWake, { capture: true, passive: true });
+  document.addEventListener("transitionstart", onTransStart, true);
+  wakeHole();
   return () => {
     if (el !== node) return;
     detach();
@@ -219,18 +268,29 @@ export function mountHole(node: HTMLElement, placed: () => void): () => void {
   };
 }
 
-/** 网页这头撤掉：洞、标记、每帧的测量。原生层不在这里动 */
+/** 网页这头撤掉：洞、标记、事件驱动追踪。原生层不在这里动 */
 function detach() {
   if (!el) return;
   el = null;
   started = false;
   unpinning = false;
   lastClip = "";
+  burstLeft = 0;
   cancelAnimationFrame(raf);
   raf = 0;
   ro?.disconnect();
   ro = null;
-  window.removeEventListener("resize", follow);
+  mo?.disconnect();
+  mo = null;
+  if (onWake) {
+    window.removeEventListener("resize", onWake);
+    window.removeEventListener("scroll", onWake, true);
+    onWake = null;
+  }
+  if (onTransStart) {
+    document.removeEventListener("transitionstart", onTransStart, true);
+    onTransStart = null;
+  }
   for (const [a] of cut) {
     delete a.dataset.hole;
     delete a.dataset.holeCut;

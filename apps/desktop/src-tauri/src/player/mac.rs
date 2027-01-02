@@ -34,6 +34,7 @@ extern "C" {
     fn cap_player_stats(view: *mut c_void, out: *mut f64);
     fn cap_player_detach(view: *mut c_void);
     fn cap_webview_draws_background(wk: *mut c_void, set: c_int) -> c_int;
+    fn cap_window_enable_vibrancy(wk: *mut c_void, enabled: c_int);
     fn cap_activity_begin(display: c_int) -> *mut c_void;
     fn cap_activity_end(token: *mut c_void);
     #[cfg(debug_assertions)]
@@ -1030,6 +1031,9 @@ pub fn check_webview(app: &AppHandle) {
         let before = unsafe { cap_webview_draws_background(wv.inner() as *mut c_void, -1) };
         if before != 0 {
             tracing::warn!("主窗口的 webview 在画背景（drawsBackground = {before}）：wry 的行为变了，播放器的画面会被它盖住，见 docs/DESIGN.md 第 9.4 节");
+        } else {
+            // webview 已确认透明：在最底层挂原生侧栏毛玻璃（置于 WKWebView 与 CapVideoView 之下，全屏与降低透明度自动隐藏）
+            unsafe { cap_window_enable_vibrancy(wv.inner() as *mut c_void, 1) };
         }
         debug_assert_eq!(before, 0, "主窗口的 webview 应该不画背景（wry 在窗口配了背景色时自己关的）。升级 wry 以后变了的话，照 docs/DESIGN.md 第 9.4 节处理");
     });

@@ -53,9 +53,40 @@ export function WindowDots() {
   );
 }
 
+/** 仅订阅未完成下载计数（原始数字），避免下载进度刷新时重绘整个侧栏 */
+function DownloadsBadge() {
+  const open = useApp((s) => {
+    let n = 0;
+    for (const k in s.jobs) if (s.jobs[k].state !== "done") n++;
+    return n;
+  });
+  return open > 0 ? <span className="count">{open}</span> : null;
+}
+
+/** 独立订阅 s.jobs：每 500ms 的进度更新只局限在最多 4 行 MiniRing 内 */
+function ActiveJobsSection() {
+  const jobs = useApp((s) => s.jobs);
+  const active = useMemo(() => Object.values(jobs).filter(isActive).sort((a, b) => a.pri - b.pri), [jobs]);
+  if (active.length === 0) return null;
+  return (
+    <>
+      <div className="cp-side-label">{t("进行中")}</div>
+      {active.slice(0, 4).map((j) => (
+        <button key={j.id} className="cp-side-row" onClick={() => go("downloads", { t: j.id })}>
+          <span className="glyph">
+            {/* 只有真在干活、又不知道进度（读取中、不知道大小）时才呼吸；暂停和排队是静止的 */}
+            <MiniRing p={j.size ? j.got / j.size : 0} busy={j.state === "run" && (j.phase === "probe" || (j.phase === "dl" && !j.size))} />
+          </span>
+          <span className="t">{j.phase === "probe" && j.state === "run" ? t("正在读取…") : j.title}</span>
+          {j.state !== "run" && <span className="trail">{j.choose ? t("等你选") : j.state === "pause" ? t("已暂停") : j.boost ? t("正在开始") : t("排队")}</span>}
+        </button>
+      ))}
+    </>
+  );
+}
+
 export function Sidebar({ onToggle }: { onToggle: () => void }) {
   const { page } = useRoute();
-  const jobs = useApp((s) => s.jobs);
   const sniffed = useApp((s) => s.sniffed);
   // 「浏览器里发现的」侧栏只放最近 3 条视频和声音：开着很多网页时找到的东西很多（图片最多），全列出来太占地方；
   // 全部（含图片）在「浏览器插件」页，标题右边的链接写着一共几个
@@ -68,19 +99,10 @@ export function Sidebar({ onToggle }: { onToggle: () => void }) {
   const uncategorized = useApp((s) => s.uncategorized);
   const libCat = useApp((s) => s.libCat);
 
-  // 「下载」后面的数和下载页「进行中」页签一致：还没下完的都算，包括要登录、要验证、失败了等你处理的
-  const { active, open } = useMemo(() => {
-    const all = Object.values(jobs);
-    return {
-      active: all.filter(isActive).sort((a, b) => a.pri - b.pri),
-      open: all.filter((j) => j.state !== "done").length,
-    };
-  }, [jobs]);
-
   // 订阅：还没处理的新视频有几个
   const subsNew = useSubsNew();
   const nav: [Page, HugeIcon, string, number | ""][] = [
-    ["downloads", Download04Icon, t("下载§侧栏、顶栏里的页面名（Downloads）"), open || ""],
+    ["downloads", Download04Icon, t("下载§侧栏、顶栏里的页面名（Downloads）"), ""],
     ["library", Album02Icon, t("素材库"), libraryCount || ""],
     ["subs", RssIcon, t("订阅"), subsNew || ""],
     ["agent", AiBrain01Icon, t("AI 助手"), ""],
@@ -133,26 +155,12 @@ export function Sidebar({ onToggle }: { onToggle: () => void }) {
             >
               <Icon icon={icon} size={16} />
               {label}
-              {count !== "" && <span className="count">{count}</span>}
+              {id === "downloads" ? <DownloadsBadge /> : count !== "" && <span className="count">{count}</span>}
             </button>
           ))}
         </nav>
 
-        {active.length > 0 && (
-          <>
-            <div className="cp-side-label">{t("进行中")}</div>
-            {active.slice(0, 4).map((j) => (
-              <button key={j.id} className="cp-side-row" onClick={() => go("downloads", { t: j.id })}>
-                <span className="glyph">
-                  {/* 只有真在干活、又不知道进度（读取中、不知道大小）时才呼吸；暂停和排队是静止的 */}
-                  <MiniRing p={j.size ? j.got / j.size : 0} busy={j.state === "run" && (j.phase === "probe" || (j.phase === "dl" && !j.size))} />
-                </span>
-                <span className="t">{j.phase === "probe" && j.state === "run" ? t("正在读取…") : j.title}</span>
-                {j.state !== "run" && <span className="trail">{j.choose ? t("等你选") : j.state === "pause" ? t("已暂停") : j.boost ? t("正在开始") : t("排队")}</span>}
-              </button>
-            ))}
-          </>
-        )}
+        <ActiveJobsSection />
 
         <div className="cp-side-label">
           {t("浏览器里发现的")}

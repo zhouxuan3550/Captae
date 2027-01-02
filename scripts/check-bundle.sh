@@ -133,6 +133,7 @@ want_ytdlp="$(want_of YTDLP_VER)"
 want_deno="$(want_of DENO_VER)"
 want_ffmpeg="$(want_of FFMPEG_VER)"
 want_aria2="$(want_of ARIA2_VER)"
+want_whisper="$(want_of WHISPER_VER)"
 want_openssl="$(want_of OPENSSL_VER)"
 macos_min="$(want_of MACOS_MIN)"
 check_tool() { # 名字 路径 参数 期望出现在版本行里的字符串 [额外的环境变量，如 名字=值]
@@ -160,6 +161,12 @@ check_tool deno "$C/MacOS/deno" --version "deno $want_deno"
 check_tool ffmpeg "$C/MacOS/ffmpeg" -version "version $want_ffmpeg"
 check_tool ffprobe "$C/MacOS/ffprobe" -version "version $want_ffmpeg"
 check_tool aria2c "$C/MacOS/aria2c" --version "aria2 version $want_aria2"
+check_tool whisper-cli "$C/MacOS/whisper-cli" --version "whisper.cpp version: $want_whisper"
+if [[ -x "$C/MacOS/whisper-cli" ]]; then
+  wdeps="$(otool -L "$C/MacOS/whisper-cli" 2>/dev/null | tail -n +2 | awk '{print $1}')"
+  wbad="$(grep -v -E '^(/usr/lib/|/System/Library/)' <<<"$wdeps" || true)"
+  if [[ -z "$wbad" ]]; then pass "whisper-cli 只动态依赖系统的库和框架：$(xargs -n1 basename <<<"$wdeps" | tr '\n' ' ')"; else fail "whisper-cli 动态依赖了系统以外的库：$(tr '\n' ' ' <<<"$wbad")"; fi
+fi
 if [[ -x "$C/MacOS/aria2c" ]]; then
   av="$(${nobrew[@]+"${nobrew[@]}"} env -i PATH=/usr/bin:/bin HOME="$SANDBOX" "$C/MacOS/aria2c" --version 2>&1)"
   # aria2 按 OpenSSL 1.x 的老格式解析版本号，3.5.9 显示成「OpenSSL/3.5.0i」，所以只比主次版本
@@ -359,7 +366,7 @@ done
 # aria2c、libmpv 也是在打包这台电脑上编的（scripts/fetch-sidecars.sh），一起查。
 # /Users/runner/ 不算：那是 GitHub 构建机上的固定账号，不是打包人。搜画面用的 ONNX Runtime 是别人预编译好再链进来的静态库
 # （ort 从 cdn.pyke.io 取，在 GitHub 的 macOS 机器上编的），里面带着六百多处 /Users/runner/work/ort-artifacts/…，这边编译时去不掉。数出来写在通过的那一行里
-for bin in "$main" "$C/MacOS/captae" "$C/MacOS/aria2c" "$C/Frameworks/libmpv.2.dylib"; do
+for bin in "$main" "$C/MacOS/captae" "$C/MacOS/aria2c" "$C/MacOS/whisper-cli" "$C/Frameworks/libmpv.2.dylib"; do
   [[ -f "$bin" ]] || continue
   paths="$(strings -a "$bin" | grep -E '/Users/[^/[:space:]]+/' | grep -v '/Users/Shared/' || true)"
   ci="$(grep -c '/Users/runner/' <<<"$paths" || true)"
@@ -375,7 +382,7 @@ avail="$ROOT/scripts/libcxx-availability.txt"
 if [[ ! -f "$avail" || -z "$want_minos" ]]; then
   fail "没法查 libc++ 符号：${avail} 不在，或者读不到 MACOS_MIN"
 else
-  for bin in "$main" "$C/MacOS/captae" "$C/MacOS/aria2c" "$C/Frameworks/libmpv.2.dylib"; do
+  for bin in "$main" "$C/MacOS/captae" "$C/MacOS/aria2c" "$C/MacOS/whisper-cli" "$C/Frameworks/libmpv.2.dylib"; do
     [[ -f "$bin" ]] || continue
     bad="$(nm -um "$bin" 2>/dev/null | grep -v 'weak external' | awk '{print $(NF-2)}' | awk -v min="$want_minos" -v table="$avail" '
       function newer(a, b,   x, y, i) { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) return x[i] + 0 > y[i] + 0; return 0 }
@@ -408,7 +415,7 @@ if [[ -f "$res/THIRD_PARTY_NOTICES.md" ]]; then pass "THIRD_PARTY_NOTICES.md 在
 # Captae 自己是 AGPL-3.0：分发二进制要附许可证原文
 if cmp -s "$res/LICENSE" "$ROOT/LICENSE" 2>/dev/null; then pass "LICENSE（AGPL-3.0）在"; else fail "没有 LICENSE，或者和仓库里的不一样"; fi
 missing=""
-for d in yt-dlp ffmpeg aria2 deno libmpv; do [[ -d "$res/licenses/$d" ]] || missing="$missing $d"; done
+for d in yt-dlp ffmpeg aria2 deno libmpv whisper.cpp; do [[ -d "$res/licenses/$d" ]] || missing="$missing $d"; done
 if [[ ! -f "$res/licenses/README.md" ]]; then fail "没有 licenses/README.md"; elif [[ -n "$missing" ]]; then fail "licenses/ 里缺：$missing"; else pass "licenses/ 在，附带程序各有自己的目录（$(ls "$res/licenses" | tr '\n' ' ')）"; fi
 if [[ -d "$ROOT/licenses" ]]; then
   if diff -rq "$res/licenses" "$ROOT/licenses" >/dev/null 2>&1 && diff -q "$res/THIRD_PARTY_NOTICES.md" "$ROOT/THIRD_PARTY_NOTICES.md" >/dev/null 2>&1; then

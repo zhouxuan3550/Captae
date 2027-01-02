@@ -5,6 +5,7 @@ import { t } from "@/i18n";
 import { errText, invoke } from "@/lib/bridge";
 import { notify } from "@/lib/notify";
 import { onEvent } from "@/lib/store";
+import { createKeyedCache, type Cached } from "./keyedCache";
 import { PAGE, queryOf, type Asset, type Filters, type LibPage, type SubInfo } from "./model";
 
 /* ---------------- 见过的素材（多选、详情会用到不在当前列表里的） ---------------- */
@@ -127,84 +128,78 @@ export function useLibrary(f: Filters) {
   return { ...st, loadMore, reload };
 }
 
-/* ---------------- 按素材缓存：波形、胶片条、网站字幕 ---------------- */
+/* ---------------- 按素材缓存：波形、胶片条、网站字幕（按键订阅，互不波及） ---------------- */
 
-type Cached<T> = T | "loading" | "err";
-function cache<T>() {
-  const m = new Map<string, Cached<T>>();
-  const subs = new Set<() => void>();
-  let ver = 0;
-  return {
-    get: (k: string) => m.get(k),
-    set(k: string, v: Cached<T>) {
-      m.set(k, v);
-      ver++;
-      subs.forEach((f) => f());
-    },
-    drop(prefix: string) {
-      for (const k of [...m.keys()]) if (k.startsWith(prefix)) m.delete(k);
-      ver++;
-      subs.forEach((f) => f());
-    },
-    subscribe(f: () => void) {
-      subs.add(f);
-      return () => {
-        subs.delete(f);
-      };
-    },
-    version: () => ver,
-  };
-}
-
-const waves = cache<number[]>();
-const frames = cache<string[]>();
-const subInfo = cache<SubInfo>();
+const waves = createKeyedCache<number[]>();
+const frames = createKeyedCache<string[]>();
+const subInfo = createKeyedCache<SubInfo>();
 
 /** 波形一条一条排队要（ffmpeg 读整段声音，同时跑很多会拖慢电脑），和旧界面一样 */
 let waveQ: Promise<unknown> = Promise.resolve();
 
 /** 一条声音的真实波形（n 个 0..1 的峰值）；还没拿到时是 null。文件不在了不要 */
 export function useWave(a: Asset | null, n: number): number[] | null {
-  useSyncExternalStore(waves.subscribe, waves.version);
   const k = a ? `${a.id}:${n}` : "";
+  const sub = useCallback((f: () => void) => waves.subscribeKey(k, f), [k]);
+  const snap = useCallback(() => waves.get(k), [k]);
+  const v = useSyncExternalStore(sub, snap);
   useEffect(() => {
     if (!a || !a.exists || waves.get(k)) return;
     waves.set(k, "loading");
     waveQ = waveQ
       .then(() => invoke<number[]>("library_waveform", { id: a.id, n }))
-      .then((v) => waves.set(k, v))
+      .then((res) => waves.set(k, res))
       .catch(() => waves.set(k, "err"));
   }, [a, k, n]);
-  const v = k ? waves.get(k) : undefined;
   return Array.isArray(v) ? v : null;
 }
 
 /** 视频的胶片条（均匀取的几帧小图，本地路径）；"loading" / "err" / 路径数组 */
 export function useFrames(a: Asset | null, n = 10): Cached<string[]> | undefined {
-  useSyncExternalStore(frames.subscribe, frames.version);
   const k = a ? `${a.id}:${n}` : "";
+  const sub = useCallback((f: () => void) => frames.subscribeKey(k, f), [k]);
+  const snap = useCallback(() => frames.get(k), [k]);
+  const v = useSyncExternalStore(sub, snap);
   useEffect(() => {
     if (!a || !a.exists || a.type !== "video" || frames.get(k)) return;
     frames.set(k, "loading");
     invoke<string[]>("library_frames", { id: a.id, n })
-      .then((v) => frames.set(k, v))
+      .then((res) => frames.set(k, res))
       .catch(() => frames.set(k, "err"));
   }, [a, k, n]);
-  return k ? frames.get(k) : undefined;
+  return v;
+}
+
+/** 卡片悬停按需加载的轻量预览帧（仅在 active 为真时才请求后端并复用磁盘/内存帧缓存，按键订阅不波及邻居） */
+export function useHoverFrames(a: Asset | null, active: boolean, n = 8): string[] | null {
+  const k = active && a && a.exists && a.type === "video" ? `${a.id}:${n}` : "";
+  const sub = useCallback((f: () => void) => frames.subscribeKey(k, f), [k]);
+  const snap = useCallback(() => frames.get(k), [k]);
+  const v = useSyncExternalStore(sub, snap);
+  useEffect(() => {
+    if (!k || !a || frames.get(k)) return;
+    frames.set(k, "loading");
+    invoke<string[]>("library_frames", { id: a.id, n })
+      .then((res) => frames.set(k, res))
+      .catch(() => frames.set(k, "err"));
+  }, [a, k, n]);
+  return Array.isArray(v) && v.length > 1 ? v : null;
 }
 
 /** 字幕面板要知道的：网站上有哪些字幕、文件有没有声音、本地识别和嵌字幕能不能用 */
 export function useSubInfo(a: Asset | null): Cached<SubInfo> | undefined {
-  useSyncExternalStore(subInfo.subscribe, subInfo.version);
   const k = a ? String(a.id) : "";
+  const sub = useCallback((f: () => void) => subInfo.subscribeKey(k, f), [k]);
+  const snap = useCallback(() => subInfo.get(k), [k]);
+  const v = useSyncExternalStore(sub, snap);
   useEffect(() => {
     if (!a || subInfo.get(k)) return;
     subInfo.set(k, "loading");
     invoke<SubInfo>("subtitle_tracks", { id: a.id })
-      .then((v) => subInfo.set(k, v))
+      .then((res) => subInfo.set(k, res))
       .catch((e) => subInfo.set(k, { tracks: [], err: errText(e), hasAudio: true, whisper: false, canBurn: false }));
   }, [a, k]);
-  return k ? subInfo.get(k) : undefined;
+  return v;
 }
 
 /** 装好语音识别以后重新问一次（后端的检查结果缓存一分钟，界面先按「装好了」处理） */

@@ -329,6 +329,7 @@ static CVReturn cap_on_display_link(CVDisplayLinkRef l, const CVTimeStamp *now, 
 @end
 
 static void cap_pin(CapVideoView *v);
+static void cap_vibrancy_set_pinned(NSView *parent, BOOL pinned);
 
 @implementation CapVideoView
 - (BOOL)isOpaque { return YES; }
@@ -375,6 +376,7 @@ static void cap_pin(CapVideoView *v) {
         v.savedBg = w.backgroundColor ?: NSColor.windowBackgroundColor;
         w.backgroundColor = NSColor.blackColor;
     }
+    cap_vibrancy_set_pinned(parent, YES);
 }
 
 /// 在主线程调用。钉着、窗口底色换成了黑的时候换外观：只改记着的那个，出全屏时换回来的就是新的。
@@ -476,6 +478,7 @@ void cap_player_set_rect(void *view, double x, double y, double w, double h, dou
         v.window.backgroundColor = v.savedBg;
         v.savedBg = nil;
     }
+    cap_vibrancy_set_pinned(parent, NO);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];   // 不要隐式动画，不然会慢慢滑过去
     if (v.fill) {
@@ -532,6 +535,85 @@ int cap_webview_draws_background(void *wk, int set) {
         before = -1;
     }
     return before;
+}
+
+// ───────────────────────── 主窗口原生侧栏毛玻璃（NSVisualEffectMaterialSidebar） ─────────────────────────
+
+/// 挂在 WKWebView 和 CapVideoView 之下的原生毛玻璃层：
+/// - 正常窗口态：WKWebView 不画底，.cp-window 透明透出侧栏毛玻璃，.cp-main 不透明大圆角盖在右侧，CapVideoView 位于其上方不受穿透；
+/// - 全屏（系统全屏或 cap_pin 钉住）或开启系统「降低透明度」时自动隐藏，退回 NSWindow 实色 --side。
+@interface CapVibrancyView : NSVisualEffectView
+@property(nonatomic) BOOL userEnabled;
+@property(nonatomic) BOOL videoPinned;
+@property(nonatomic) BOOL inFullScreen;
+- (void)syncVisibility;
+@end
+
+@implementation CapVibrancyView
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (void)syncVisibility {
+    BOOL reduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
+    self.hidden = !self.userEnabled || reduce || self.videoPinned || self.inFullScreen;
+}
+- (void)accessibilityChanged:(NSNotification *)n { [self syncVisibility]; }
+- (void)fsWillEnter:(NSNotification *)n {
+    self.inFullScreen = YES;
+    [self syncVisibility];
+}
+- (void)fsDidExit:(NSNotification *)n {
+    self.inFullScreen = NO;
+    [self syncVisibility];
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+}
+@end
+
+static CapVibrancyView *cap_find_vibrancy(NSView *parent) {
+    if (!parent) return nil;
+    for (NSView *sub in parent.subviews) {
+        if ([sub isKindOfClass:[CapVibrancyView class]]) return (CapVibrancyView *)sub;
+    }
+    return nil;
+}
+
+static void cap_vibrancy_set_pinned(NSView *parent, BOOL pinned) {
+    CapVibrancyView *vv = cap_find_vibrancy(parent);
+    if (!vv) return;
+    vv.videoPinned = pinned;
+    [vv syncVisibility];
+}
+
+/// 在主线程调用：给主窗口内容视图最底层挂载 NSVisualEffectMaterialSidebar（置于 WKWebView 与 CapVideoView 之下）
+void cap_window_enable_vibrancy(void *wk, int enabled) {
+    WKWebView *web = (__bridge WKWebView *)wk;
+    NSView *parent = web.superview;
+    if (!parent) return;
+    CapVibrancyView *vv = cap_find_vibrancy(parent);
+    if (!vv) {
+        if (!enabled) return;
+        vv = [[CapVibrancyView alloc] initWithFrame:parent.bounds];
+        vv.material = NSVisualEffectMaterialSidebar;
+        vv.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        vv.state = NSVisualEffectStateFollowsWindowActiveState;
+        vv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        NSWindow *w = web.window;
+        vv.inFullScreen = w && ((w.styleMask & NSWindowStyleMaskFullScreen) != 0);
+        // 严格插在所有子视图最底层（位于 WKWebView 与 CapVideoView 之下）
+        [parent addSubview:vv positioned:NSWindowBelow relativeTo:nil];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:vv
+                                                           selector:@selector(accessibilityChanged:)
+                                                               name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                                                             object:nil];
+        if (w) {
+            NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+            [nc addObserver:vv selector:@selector(fsWillEnter:) name:NSWindowWillEnterFullScreenNotification object:w];
+            [nc addObserver:vv selector:@selector(fsDidExit:) name:NSWindowDidExitFullScreenNotification object:w];
+        }
+    }
+    vv.userEnabled = (enabled != 0);
+    [vv syncVisibility];
 }
 
 /// 播放期间向系统声明「正在做用户要的事」：系统不会因为没人动鼠标就睡下去，这个进程也不会被 App Nap 降速（窗口被挡住时放声音）。

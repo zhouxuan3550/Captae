@@ -5,7 +5,8 @@
       "binaries/ffmpeg",
       "binaries/ffprobe",
       "binaries/aria2c",
-      "binaries/deno"
+      "binaries/deno",
+      "binaries/whisper-cli"
     ],
     "resources": {
       "../../../LICENSE": "LICENSE",

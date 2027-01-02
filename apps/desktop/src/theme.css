@@ -676,6 +676,25 @@ button {
   background: var(--ink-4);
 }
 
+/* macOS 原生侧栏毛玻璃（NSVisualEffectMaterialSidebar 挂在 WKWebView 与 CapVideoView 之下，lib/theme.ts 设 data-vibrancy="1"） */
+:root[data-vibrancy] body,
+:root[data-vibrancy] .cp-window {
+  background: transparent;
+}
+:root[data-vibrancy] .cp-main {
+  box-shadow: 0 0 0 0.5px rgba(var(--k), 0.1), 0 2px 8px -2px rgba(0, 0, 0, 0.08);
+}
+:root[data-theme="dark"][data-vibrancy] .cp-main {
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 0.5px rgba(255, 255, 255, 0.09),
+    0 4px 16px -4px rgba(0, 0, 0, 0.45);
+}
+:root[data-vibrancy] .cp-window[data-narrow] .cp-side {
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
 /* 主区：比侧栏亮一档的大圆角面板 */
 .cp-main {
   position: relative;
@@ -987,7 +1006,7 @@ button {
   border-radius: 8px;
   display: grid;
   place-items: center;
-  background: #fff;
+  background: var(--card);
   box-shadow: 0 0 0 0.5px rgba(var(--k), 0.1);
   color: var(--ink-3);
   flex: none;
@@ -1038,6 +1057,15 @@ button {
 /* 选中是高频操作：即时，不过渡；只加一圈淡灰和一点投影 */
 .cp-job[aria-selected="true"] {
   box-shadow: 0 0 0 1px rgba(var(--k), 0.16), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
+}
+:root[data-theme="dark"] .cp-job {
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.06), var(--sh-card);
+}
+:root[data-theme="dark"] .cp-job[aria-selected="true"] {
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.1),
+    0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 8px 24px -12px rgba(0, 0, 0, 0.45);
 }
 .cp-thumb {
   width: 120px;
