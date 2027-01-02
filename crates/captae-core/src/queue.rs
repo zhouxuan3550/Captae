@@ -501,6 +501,11 @@ impl Core {
     // ------------------------------------------------------------------ 添加
 
     pub fn add(&self, mut req: AddRequest) -> Result<Job> {
+        crate::model::check_headers(&req.headers)?;
+        // 来自浏览器插件/网页入口的请求禁止指定保存目录、原始参数或预设，封堵 --exec / --on-download-complete / --proxy 绕过与任意目录写
+        if req.from_web() && (req.raw_args.is_some() || req.output_dir.is_some() || req.preset.is_some()) {
+            bail!(tr!("请求格式不对"));
+        }
         // 交来的是一段文字（App「分享」复制出来的、插件和 AI 助手原样转来的）：取出里面的链接（detect::pick_links）；
         // 有几条时不猜是哪一条，让调用方一次给一个（桌面端输入框自己会一条一条加）
         let links = detect::pick_links(&req.url);
@@ -1196,8 +1201,8 @@ impl Core {
         let tools = self.toolbox_for(guard);
         let mut settings = self.settings();
         // yt-dlp 的「用 aria2 加速」不开的两种情况：socks 代理（aria2c 不认 socks，yt-dlp 把代理交给它它就报错）；
-        // 对所有任务都拦内网地址的 Core（服务器模式：aria2c 自己跟着跳转走，拦不住，和直链不交给它是一个道理）
-        if tools.proxy().socks() || self.block_internal() {
+        // 需要拦内网地址的任务（服务器模式或插件交来的 from_web 任务：aria2c 自己跟着跳转走，拦不住，和直链不交给它是一个道理）
+        if tools.proxy().socks() || guard {
             settings.ytdlp_use_aria2 = false;
         }
         Ctx { tools, http: self.http_for(guard), paths: self.paths.clone(), settings, h: self.handle(id), auth: login::Auth::default(), finish }
@@ -4379,5 +4384,54 @@ mod tests {
         assert_eq!(j.state, JobState::Done, "{:?} {:?}", j.fail, j.log);
         assert!(hits.load(std::sync::atomic::Ordering::SeqCst) >= 5, "3 个分片都该真的去下");
         assert!(!legacy.exists(), "旧名字的目录不再用，删掉");
+    }
+
+    #[tokio::test]
+    async fn from_web_rejects_raw_args_output_dir_preset_and_crlf_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::portable(&dir.path().join("home"));
+        paths.ensure().unwrap();
+        let core = Core::open(Options { paths, sidecar_dir: None, restore: false }).await.unwrap();
+        // 插件来源拒绝 raw_args / output_dir / preset
+        let r1 = AddRequest { url: "https://example.com/a.mp4".into(), origin: Some("extension".into()), raw_args: Some(vec!["--exec".into(), "id".into()]), ..Default::default() };
+        assert!(core.add(r1).is_err());
+        let r2 = AddRequest { url: "https://example.com/a.mp4".into(), origin: Some("extension".into()), raw_args: Some(vec!["--proxy".into(), "".into()]), ..Default::default() };
+        assert!(core.add(r2).is_err());
+        let r3 = AddRequest { url: "https://example.com/a.mp4".into(), origin: Some("extension".into()), output_dir: Some(dir.path().to_path_buf()), ..Default::default() };
+        assert!(core.add(r3).is_err());
+        let r4 = AddRequest { url: "https://example.com/a.mp4".into(), web: true, preset: Some("default".into()), ..Default::default() };
+        assert!(core.add(r4).is_err());
+        // 任意来源均拒绝含 CR/LF 的 headers
+        let mut bad_h = BTreeMap::new();
+        bad_h.insert("X-Test".into(), "a\r\nb".into());
+        let r5 = AddRequest { url: "https://example.com/a.mp4".into(), headers: bad_h, ..Default::default() };
+        assert!(core.add(r5).is_err());
+        assert!(core.jobs().is_empty(), "被拒请求不得入队");
+    }
+
+    #[tokio::test]
+    async fn ctx_disables_ytdlp_aria2_for_from_web_and_platform_with_blocks_loopback() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::portable(&dir.path().join("home"));
+        paths.ensure().unwrap();
+        let core = Core::open(Options { paths, sidecar_dir: None, restore: false }).await.unwrap();
+        core.patch_settings(&serde_json::json!({"proxyMode": "none", "ytdlpUseAria2": true})).unwrap();
+        // 桌面本地任务：ytdlp_use_aria2 保持开启
+        let j_local = core.add(AddRequest { url: "https://example.com/local.mp4".into(), origin: Some("ui".into()), ..Default::default() }).unwrap();
+        let ctx_local = core.ctx(j_local.id);
+        assert!(ctx_local.settings.ytdlp_use_aria2);
+        assert!(!ctx_local.tools.block_internal);
+        // 浏览器插件来源任务（from_web）：强制关闭 ytdlp_use_aria2 并开启 block_internal
+        let j_web = core.add(AddRequest { url: "https://example.com/web.mp4".into(), origin: Some("extension".into()), ..Default::default() }).unwrap();
+        let ctx_web = core.ctx(j_web.id);
+        assert!(!ctx_web.settings.ytdlp_use_aria2);
+        assert!(ctx_web.tools.block_internal);
+        // share 第 2 步使用 toolbox_for(true) 调 platform_with：127.0.0.1 必须被拦截，回环服务命中为 0
+        let (addr, hits) = crate::net::testkit::local_site(b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhi\n".to_vec()).await;
+        let internal_url = format!("http://127.0.0.1:{}/sub", addr.port());
+        let err = crate::subtitle::platform_with(&core.toolbox_for(true), &internal_url, Some("zh-Hans"), &dir.path().join("w")).await.unwrap_err();
+        assert_eq!(crate::errors::failure_in(&err).and_then(|f| f.reason.as_deref()), Some("internal_address"));
+        assert_eq!(hits.load(SeqCst), 0);
     }
 }

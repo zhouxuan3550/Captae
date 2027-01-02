@@ -40,6 +40,10 @@ pub(crate) fn check(api: &Api, cmd: &str, mut args: Value, caller: Option<&Calle
                 tracing::debug!("网页版加任务带了保存位置或原始参数");
                 return Err(bad());
             }
+            if let Some(h) = req.get("headers").filter(|v| !v.is_null()) {
+                let headers: std::collections::BTreeMap<String, String> = serde_json::from_value(h.clone()).map_err(|_| bad())?;
+                captae_core::model::check_headers(&headers).map_err(|_| bad())?;
+            }
         }
         // 网页版的保存位置固定在服务器的数据卷里，设置里只读
         (Entry::Web, "set_settings") => {

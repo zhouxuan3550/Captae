@@ -402,7 +402,8 @@ impl Toolbox {
             out.push(js.arg());
         }
         let eff = self.proxy();
-        if !self.block_internal {
+        // 与 prepare()/behind_gate 保持一致：仅当 block_internal 且 gate 成功接管时由环境变量代理出网，其余情况照常传 ytdlp_args
+        if !(self.block_internal && crate::net::gate::url_for(&eff).is_some()) {
             out.extend(crate::net::ytdlp_args(&eff));
         }
         out.push("--encoding".into());

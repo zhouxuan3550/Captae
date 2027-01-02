@@ -105,6 +105,9 @@ pub async fn add(State(s): State<Srv>, Extension(ctx): Extension<Ctx>, Json(b): 
             Err(_) => return bad(tr!("请求的格式不对")),
         },
     };
+    if captae_core::model::check_headers(&headers).is_err() {
+        return bad(tr!("请求的格式不对"));
+    }
     // 标成插件来的（origin = extension）：地址是网页给的，不管设置里拦不拦内网，这一条都拦（AddRequest::from_web）
     let req = AddRequest {
         url,

@@ -203,11 +203,16 @@ pub async fn tracks(core: &Core, url: &str) -> Result<Vec<Track>> {
 
 /// 同 [`tracks`]，另外回 YouTube 能自动翻译成的语言（[`auto_translations_from_info`]）
 pub async fn tracks_full(core: &Core, url: &str) -> Result<(Vec<Track>, Vec<String>)> {
+    tracks_full_with(&core.toolbox(), url).await
+}
+
+/// 使用指定 `Toolbox` 问 yt-dlp 这个网页有哪些字幕（网页/插件来源传入 `toolbox_for(true)` 以强制拦截内网地址）
+pub async fn tracks_full_with(tools: &crate::tools::Toolbox, url: &str) -> Result<(Vec<Track>, Vec<String>)> {
     if !url.starts_with("http") {
         return Ok((vec![], vec![]));
     }
-    crate::net::guard_url(&core.toolbox(), url).await?;
-    let mut c = core.toolbox().command(Tool::YtDlp)?;
+    crate::net::guard_url(tools, url).await?;
+    let mut c = tools.command(Tool::YtDlp)?;
     c.args(["-J", "--skip-download", "--no-playlist", "--no-warnings", "--"]).arg(url);
     let out = tokio::time::timeout(std::time::Duration::from_secs(90), crate::tools::run_ok(c)).await.map_err(|_| anyhow!(tr!("读取网站信息超时了")))??;
     let v: serde_json::Value = serde_json::from_slice(&out).context(tr!("网站信息无法解析"))?;
@@ -698,17 +703,23 @@ pub fn render(c: &[Cue], fmt: &str) -> Result<(String, &'static str)> {
 /// `lang`：从字幕列表里选的完整代码（en-orig、zh-Hans）直接下那一条；短代码（zh、en）挑这门语言里人工字幕优先的那条；
 /// 没给时人工字幕优先、界面语言优先，没有人工字幕用视频原语言的自动字幕。
 pub async fn platform(core: &Core, url: &str, lang: Option<&str>, work: &Path) -> Result<(Vec<Cue>, String)> {
+    platform_with(&core.toolbox(), url, lang, work).await
+}
+
+/// 使用指定 `Toolbox` 拉取平台字幕（来自网页/插件时传 `core.toolbox_for(true)`，确保第 2 步也经 `guard_url` 与 `net::gate`）
+pub async fn platform_with(tools: &crate::tools::Toolbox, url: &str, lang: Option<&str>, work: &Path) -> Result<(Vec<Cue>, String)> {
     if url.is_empty() {
         bail!(tr!("这个素材没有来源链接，没法下载网站字幕"));
     }
+    crate::net::guard_url(tools, url).await?;
     let code = match lang {
         Some(l) if l.len() > 3 => l.to_string(),
         _ => {
-            let list = tracks(core, url).await?;
+            let list = tracks_full_with(tools, url).await?.0;
             pick_track(&list, lang, crate::i18n::current().code()).map(|t| t.code.clone()).ok_or_else(|| anyhow!(tr!("这个视频在网站上没有字幕")))?
         }
     };
-    let text = fetch_one(&core.toolbox(), url, &code, work, None).await?;
+    let text = fetch_one(tools, url, &code, work, None).await?;
     let cues = parse(&text);
     if cues.is_empty() {
         bail!(tr!("网站字幕是空的"));

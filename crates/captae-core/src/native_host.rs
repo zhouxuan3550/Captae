@@ -860,14 +860,24 @@ pub fn check(lib: &Library, paths: &Paths, r: &CheckReq) -> Result<Value> {
 }
 
 /// 插件卡片和面板要用的任务字段（宿主的 jobs 回复）。录直播带上 `rec` 里的几项：在录（`since` 开始录的时刻、`max` 最多录多少秒）、
-/// 正在保存（`stopping`）、录完（`until`、`secs`、`full` 录满自动停的）。录到哪个文件夹这类本机路径不带
+/// 正在保存（`stopping`）、录完（`until`、`secs`、`full` 录满自动停的）。不返回本机绝对路径（`path`）
 pub fn job_lite(j: &Value) -> Value {
     let rec = j["rec"].as_object().map(|r| {
         let keep = ["since", "until", "stopping", "secs", "max", "full", "interrupted"];
         Value::Object(r.iter().filter(|(k, _)| keep.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect())
     });
-    json!({"id": j["id"], "title": j["title"], "state": j["state"], "phase": j["phase"], "got": j["got"], "size": j["size"], "err": j["err"], "path": j["path"], "fmt": j["fmt"], "assetId": j["assetId"],
+    json!({"id": j["id"], "title": j["title"], "state": j["state"], "phase": j["phase"], "got": j["got"], "size": j["size"], "err": j["err"], "fmt": j["fmt"], "assetId": j["assetId"],
         "fail": j["fail"], "choose": j["choose"], "entries": j["entries"], "live": j["live"], "rec": rec})
+}
+
+/// 剥离后台任务结果里的本机绝对路径（`path` / `dir` / `frames`），避免向网页内容脚本泄露用户目录结构
+pub fn task_lite(mut t: Value) -> Value {
+    if let Some(res) = t.get_mut("result").and_then(Value::as_object_mut) {
+        res.remove("path");
+        res.remove("dir");
+        res.remove("frames");
+    }
+    t
 }
 
 // ------------------------------------------------------------------ 运行
@@ -1120,16 +1130,40 @@ impl Host {
                 Ok(json!({}))
             }
             "download" => {
+                // 插件下载字段白名单（与服务器 ext.rs 对齐，显式禁止 raw_args / output_dir / preset / section 等高危字段）
+                const EXT_DOWNLOAD_FIELDS: &[&str] = &[
+                    "url", "quality", "format", "audio_only", "page_url", "page_title", "headers", "from_sniff", "playlist_item", "record_live", "cookies", "user_agent",
+                ];
+                let obj = m["req"].as_object().ok_or_else(|| anyhow!(crate::tr!("请求格式不对")))?;
+                if obj.keys().any(|k| !EXT_DOWNLOAD_FIELDS.contains(&k.as_str())) {
+                    bail!(crate::tr!("请求格式不对"));
+                }
                 let req: AddRequest = serde_json::from_value(m["req"].clone()).context(crate::tr!("请求格式不对"))?;
+                crate::model::check_headers(&req.headers)?;
                 let c = ensure_app(paths).await.ok_or_else(not_running)?;
-                c.add(&AddRequest { origin: Some("extension".into()), ..req }).await
+                c.add(&AddRequest { origin: Some("extension".into()), web: true, raw_args: None, output_dir: None, preset: None, ..req }).await
             }
             "share" => {
+                // 插件 share 仅允许按网页链接分享，禁止传入 asset_id 越权读取素材库
+                const EXT_SHARE_FIELDS: &[&str] = &["url", "page_title", "max_frames", "language", "copy", "headers", "cookies", "user_agent", "playlist_item"];
+                let obj = m["opts"].as_object().ok_or_else(|| anyhow!(crate::tr!("请求格式不对")))?;
+                if obj.keys().any(|k| !EXT_SHARE_FIELDS.contains(&k.as_str())) {
+                    bail!(crate::tr!("请求格式不对"));
+                }
+                if let Some(h) = obj.get("headers").filter(|v| !v.is_null()) {
+                    let headers: std::collections::BTreeMap<String, String> = serde_json::from_value(h.clone()).context(crate::tr!("请求格式不对"))?;
+                    crate::model::check_headers(&headers)?;
+                }
                 let c = ensure_app(paths).await.ok_or_else(not_running)?;
                 c.share(m["opts"].clone()).await
             }
             // 菜单「字幕」那一节：按网址只下一条字幕（桌面端的后台任务，插件用 task 轮询）
             "subs" => {
+                const EXT_SUBS_FIELDS: &[&str] = &["url", "code", "title", "translate", "cookies", "user_agent"];
+                let obj = m["opts"].as_object().ok_or_else(|| anyhow!(crate::tr!("请求格式不对")))?;
+                if obj.keys().any(|k| !EXT_SUBS_FIELDS.contains(&k.as_str())) {
+                    bail!(crate::tr!("请求格式不对"));
+                }
                 let c = ensure_app(paths).await.ok_or_else(not_running)?;
                 c.subs(m["opts"].clone()).await
             }
@@ -1170,6 +1204,7 @@ impl Host {
             "probe" => {
                 let url = m["url"].as_str().ok_or_else(|| anyhow!(crate::tr!("缺少链接")))?;
                 let headers: std::collections::BTreeMap<String, String> = serde_json::from_value(m["headers"].clone()).unwrap_or_default();
+                crate::model::check_headers(&headers)?;
                 let cookies: Vec<crate::login::Cookie> = serde_json::from_value(m["cookies"].clone()).unwrap_or_default();
                 let ua = m["user_agent"].as_str().map(str::to_string);
                 match self.app().await {
@@ -1189,7 +1224,7 @@ impl Host {
             }
             "task" => {
                 let c = self.app().await.ok_or_else(not_running)?;
-                c.task(m["task"].as_u64().unwrap_or(0)).await
+                Ok(task_lite(c.task(m["task"].as_u64().unwrap_or(0)).await?))
             }
             "task-cancel" => {
                 let c = self.app().await.ok_or_else(not_running)?;
@@ -1805,6 +1840,56 @@ mod tests {
         // 读过以后插件再来问同一个地址：不拿缓存里的回它
         let e = host.handle("probe", &json!({"url": secret})).await.unwrap_err();
         assert!(internal(&e), "{e:#}");
+    }
+
+    #[tokio::test]
+    async fn native_host_enforces_field_allowlists_and_header_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::portable(&dir.path().join("home"));
+        paths.ensure().unwrap();
+        let host = Host { paths: paths.clone(), sidecar_dir: None, browser: None, stale: Default::default(), busy: Default::default() };
+        // download 拒绝 raw_args / output_dir / preset / CRLF header
+        assert!(host.handle("download", &json!({"req": {"url": "https://example.com/a.mp4", "raw_args": ["--exec", "id"]}})).await.is_err());
+        assert!(host.handle("download", &json!({"req": {"url": "https://example.com/a.mp4", "raw_args": ["--proxy", ""]}})).await.is_err());
+        assert!(host.handle("download", &json!({"req": {"url": "https://example.com/a.mp4", "output_dir": "/tmp"}})).await.is_err());
+        assert!(host.handle("download", &json!({"req": {"url": "https://example.com/a.mp4", "preset": "p1"}})).await.is_err());
+        assert!(host.handle("download", &json!({"req": {"url": "https://example.com/a.mp4", "headers": {"X-A": "1\r\n2"}}})).await.is_err());
+        // share 拒绝 asset_id 与 CRLF header
+        assert!(host.handle("share", &json!({"opts": {"asset_id": 1}})).await.is_err());
+        assert!(host.handle("share", &json!({"opts": {"url": "https://example.com/v", "headers": {"X-A": "1\n2"}}})).await.is_err());
+        // subs 拒绝未知字段
+        assert!(host.handle("subs", &json!({"opts": {"url": "https://example.com/v", "code": "en", "output_dir": "/tmp"}})).await.is_err());
+        // probe 拒绝 CRLF header
+        assert!(host.handle("probe", &json!({"url": "https://example.com/v", "headers": {"X-A": "a\r\nb"}})).await.is_err());
+    }
+
+    #[test]
+    fn job_lite_and_task_lite_strip_local_paths() {
+        let j = json!({
+            "id": 42, "title": "demo", "state": "done", "phase": "done", "got": 100, "size": 100,
+            "path": "/Users/alice/Movies/Captae/demo.mp4", "fmt": "MP4", "assetId": 7,
+            "rec": {"since": 1, "dir": "/Users/alice/secret"}
+        });
+        let jl = job_lite(&j);
+        assert!(jl.get("path").is_none(), "job_lite 不得返回本机 path: {jl}");
+        assert!(jl["rec"].get("dir").is_none());
+        assert_eq!(jl["assetId"], 7);
+
+        let t = json!({
+            "id": 9, "st": "ok",
+            "result": {
+                "path": "/Users/alice/Movies/Captae/a.srt",
+                "dir": "/Users/alice/Library/Shares/123",
+                "frames": ["/Users/alice/Library/Shares/123/frames/1.jpg"],
+                "file": "a.srt", "lang": "en", "cues": 12, "text": "hello", "assetId": 7
+            }
+        });
+        let tl = task_lite(t);
+        assert!(tl["result"].get("path").is_none());
+        assert!(tl["result"].get("dir").is_none());
+        assert!(tl["result"].get("frames").is_none());
+        assert_eq!(tl["result"]["text"], "hello");
+        assert_eq!(tl["result"]["assetId"], 7);
     }
 }
 

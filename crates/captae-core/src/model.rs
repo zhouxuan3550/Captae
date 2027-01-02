@@ -96,6 +96,20 @@ pub struct Variant {
 pub struct LogLine(pub i64, pub String, pub &'static str);
 
 /// 下载请求。来自输入框、浏览器插件、剪贴板或 Agent。
+/// 校验自定义 HTTP 请求头：拒绝含 CR/LF/NUL 控制字符的键值，防止向 yt-dlp / aria2c / 上游代理注入头行或参数
+pub fn check_headers(headers: &BTreeMap<String, String>) -> anyhow::Result<()> {
+    for (k, v) in headers {
+        if k.trim().is_empty()
+            || k.contains(':')
+            || k.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
+            || v.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
+        {
+            anyhow::bail!(crate::tr!("请求格式不对"));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AddRequest {

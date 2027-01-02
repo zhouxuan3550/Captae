@@ -171,6 +171,30 @@ staple() {
   exit 1
 }
 
+# 恢复 yt-dlp 目录版（PyInstaller）被展开成重复副本的 Python.framework 符号链接（与 sign-macos.sh 相同，本地 ad-hoc 构建也享受 ~44.1 MB 去重）
+restore_framework() { # <X.framework>
+  local fw="$1" name ver outer e
+  name="$(basename "$fw" .framework)"
+  [[ -d "$fw/Versions" ]] || return 0
+  ver="$(ls "$fw/Versions" | grep -v '^Current$' | head -n 1 || true)"
+  [[ -n "$ver" && -f "$fw/Versions/$ver/$name" ]] || return 0
+  if [[ -d "$fw/Versions/Current" && ! -L "$fw/Versions/Current" ]] && diff -rq "$fw/Versions/Current" "$fw/Versions/$ver" >/dev/null 2>&1; then
+    rm -rf "${fw:?}/Versions/Current"
+    ln -s "$ver" "$fw/Versions/Current"
+  fi
+  for e in "$name" Resources; do
+    if [[ -e "$fw/$e" && ! -L "$fw/$e" ]] && diff -rq "$fw/$e" "$fw/Versions/$ver/$e" >/dev/null 2>&1; then
+      rm -rf "${fw:?}/$e"
+      ln -s "Versions/Current/$e" "$fw/$e"
+    fi
+  done
+  outer="$(dirname "$fw")/$name"
+  if [[ -f "$outer" && ! -L "$outer" ]] && cmp -s "$outer" "$fw/Versions/$ver/$name"; then
+    rm -f "$outer"
+    ln -s "$name.framework/Versions/$ver/$name" "$outer"
+  fi
+}
+
 # ---------- 签名、公证 app ----------
 if [[ "$identity" != "-" ]]; then
   "$ROOT/scripts/sign-macos.sh" "$app" "$identity"
@@ -181,8 +205,14 @@ if [[ "$identity" != "-" ]]; then
     staple "$app"
   fi
 else
-  # Tauri 已经本地签好；去掉可能带着的隔离属性（见 sign-macos.sh）
+  # 本地 ad-hoc 签名：去掉隔离属性、恢复 yt-dlp Python.framework 符号链接以去重 3 份重复 Python 副本，再无 hardened runtime 重签
   xattr -dr com.apple.quarantine "$app" 2>/dev/null || true
+  while IFS= read -r -d '' fw; do
+    restore_framework "$fw"
+    codesign --force --sign - "$fw"
+  done < <(find "$app/Contents/Resources" -type d -name "*.framework" -prune -print0)
+  codesign --force --sign - "$app"
+  codesign --verify --deep --strict "$app"
 fi
 
 # ---------- dmg ----------

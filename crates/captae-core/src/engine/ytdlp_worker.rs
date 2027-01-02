@@ -217,6 +217,9 @@ struct PoolKey {
     exe: PathBuf,
     /// 纳入有效代理配置，防止切换代理后复用到旧代理环境变量的常驻 Worker
     proxy: String,
+    /// 严格隔离 block_internal 边界与本地 net::gate 地址，防止桌面端与插件/服务器串池绕过内网拦截
+    block_internal: bool,
+    gate_url: Option<String>,
 }
 
 impl PoolKey {
@@ -229,7 +232,8 @@ impl PoolKey {
             eff.https.as_deref().unwrap_or(""),
             eff.no_proxy.join(","),
         );
-        Self { exe, proxy }
+        let gate_url = if tools.block_internal { crate::net::gate::url_for(&eff) } else { None };
+        Self { exe, proxy, block_internal: tools.block_internal, gate_url }
     }
 }
 
@@ -346,7 +350,7 @@ fn looks_like_ytdlp(exe: &Path) -> bool {
 
 /// 后台预热一个常驻 Worker（例如应用启动时调用），让用户的第一次解析也免除冷启动耗时。
 pub async fn warmup(tools: &Toolbox) {
-    if !tools.runner.spawns() || tools.block_internal {
+    if !tools.runner.spawns() {
         return;
     }
     let Ok(exe) = tools.path(Tool::YtDlp) else { return };
@@ -369,7 +373,7 @@ pub async fn warmup(tools: &Toolbox) {
 /// - `Some(Err(stderr))`：yt-dlp 提取报错（交给 `errors::classify`）
 /// - `None`：常驻 Worker 不可用或异常中断，调用方回退到传统子进程
 pub async fn probe(tools: &Toolbox, args: &[String], timeout: Duration) -> Option<Result<Value, String>> {
-    if !tools.runner.spawns() || tools.block_internal {
+    if !tools.runner.spawns() {
         return None;
     }
     let exe = tools.path(Tool::YtDlp).ok()?;
@@ -448,8 +452,18 @@ mod tests {
         let mut tb2 = Toolbox::default();
         tb2.proxy_mode = "manual".into();
         tb2.proxy_url = "http://127.0.0.1:7890".into();
+        let mut tb3 = tb1.clone();
+        tb3.block_internal = true;
         let exe = PathBuf::from("/usr/local/bin/yt-dlp");
-        assert_ne!(PoolKey::of(&tb1, exe.clone()), PoolKey::of(&tb2, exe));
+        assert_ne!(PoolKey::of(&tb1, exe.clone()), PoolKey::of(&tb2, exe.clone()));
+        assert_ne!(PoolKey::of(&tb1, exe.clone()), PoolKey::of(&tb3, exe));
+        // block_internal + 不支持 gate 的代理协议（https://）时 ytdlp_base_args 应保留 --proxy，与 prepare() 一致
+        let mut tb_https = Toolbox::default();
+        tb_https.proxy_mode = "manual".into();
+        tb_https.proxy_url = "https://proxy.example:8443".into();
+        tb_https.block_internal = true;
+        let args = tb_https.ytdlp_base_args();
+        assert!(args.windows(2).any(|w| w[0] == "--proxy" && w[1] == "https://proxy.example:8443"), "{args:?}");
     }
 
     #[test]

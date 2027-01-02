@@ -52,8 +52,21 @@ async function getTab(tabId) {
   const k = key(tabId);
   const v = (await chrome.storage.session.get(k))[k];
   // scrambled：这一页嗅探到过下下来是花的 HLS（lib/sniff.js 的 scrambledHls，央视网是 'cctv'），没列出来，网页上的菜单据此说明一句
-  return Object.assign({ url: '', title: '', items: [], dl: {}, qual: {}, scrambled: '' }, v || {});
+  // jobs / tasks / assets / clones：这个标签页自己发起的任务、素材与复刻会话编号，用于隔离网页内容脚本跨标签页越权访问
+  return Object.assign({ url: '', title: '', items: [], dl: {}, qual: {}, scrambled: '', jobs: [], tasks: [], assets: [], clones: [] }, v || {});
 }
+async function rememberOwn(tabId, field, id) {
+  if (tabId == null || id == null || id === '') return;
+  await withTab(tabId, t => {
+    const arr = Array.isArray(t[field]) ? t[field] : (t[field] = []);
+    if (!arr.includes(id)) arr.push(id);
+    if (arr.length > 200) arr.splice(0, arr.length - 200);
+  });
+}
+const ownsJob = (t, id) => id != null && ((Array.isArray(t.jobs) && t.jobs.includes(id)) || Object.values(t.dl || {}).some(v => v && v.job === id));
+const ownsTask = (t, id) => id != null && Array.isArray(t.tasks) && t.tasks.includes(id);
+const ownsAsset = (t, id) => id != null && Array.isArray(t.assets) && t.assets.includes(id);
+const ownsClone = (t, s) => !!s && Array.isArray(t.clones) && t.clones.includes(s);
 /* 同一个标签页的写入排队，避免并发请求互相覆盖 */
 const locks = new Map();
 function withTab(tabId, fn) {
@@ -116,6 +129,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
     withTab(tabId, t => {
       if (t.url && sameDoc(t.url, info.url)) return;
       t.url = info.url; t.title = tab.title || ''; t.items = []; t.dl = {}; t.qual = {}; t.scrambled = '';
+      t.jobs = []; t.tasks = []; t.assets = []; t.clones = [];
       const site = pageSite(info.url);
       if (site && failedNav.get(tabId) !== info.url) t.items.push(pageItem(info.url, tab.title, site));
     }).then(() => badge(tabId));
@@ -609,12 +623,31 @@ async function cookiesOf(domains, storeId, keys = COOKIE_KEYS, parents = false) 
   }
   return cookies;
 }
+/** 同一品牌主站与配套媒体 CDN 域名组：允许内容脚本在同站或同品牌媒体域上附带登录态，阻断跨站借权 */
+const BRAND_GROUPS = [
+  ['bilibili.com', 'bilivideo.com', 'hdslb.com', 'b23.tv'],
+  ['x.com', 'twitter.com', 'twimg.com'],
+  ['instagram.com', 'threads.net', 'threads.com', 'cdninstagram.com', 'fbcdn.net'],
+  ['youtube.com', 'youtu.be', 'googlevideo.com'],
+  ['douyin.com', 'douyinvod.com', 'bytecdn.cn'],
+  ['xiaohongshu.com', 'xhscdn.com', 'xhslink.com'],
+];
+function sameBrandSite(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return BRAND_GROUPS.some(g => g.includes(a) && g.includes(b));
+}
 /** 给要发给 Captae 的消息 msg 加上 cookies 和 user_agent（下载放在 req 里，读取信息放在顶层），返回这次的情况：
- *  sent 带上了 / off 面板里关了这个网站 / none 这个网站没有 cookies（或不是网页）。
+ *  sent 带上了 / off 面板里关了这个网站 / none 这个网站没有 cookies（或跨站内容脚本不借权）。
  *  cookies 只放进这条消息，函数结束就没有别的引用了。 */
-async function withLogin(msg, tabId, tab, mediaUrl) {
+async function withLogin(msg, tabId, tab, mediaUrl, privileged = false) {
   const site = siteOf(tab.url || '');
-  if (site && (await loginOff())[site]) return 'off';
+  const targetSite = siteOf(mediaUrl || '');
+  const off = await loginOff();
+  // 同时校验当前标签页站点与目标媒体站点的 loginOff 开关，避免跨站绕过开关
+  if ((site && off[site]) || (targetSite && off[targetSite])) return 'off';
+  // 非面板/非右键的网页内容脚本请求：禁止对跨域目标站附带受害站 HttpOnly/SameSite Cookie
+  if (!privileged && targetSite && (!site || !sameBrandSite(site, targetSite))) return 'none';
   const domains = [...new Set([site, hostOf(mediaUrl)].filter(Boolean))];
   if (!domains.length) return 'none';
   const cookies = await cookiesOf(domains, await storeOf(tabId));
@@ -767,7 +800,7 @@ async function tabInfo(tabId) {
  * 原来是默认的 30 秒：有一次 Captae 过了 50 多秒才收下，面板那一行先因为「超时」悄悄回到了「可以下载」（第三轮插件回归 t4 的偶发问题） */
 const DL_WAIT = 120000;
 
-async function download(tabId, itemId, ch) {
+async function download(tabId, itemId, ch, privileged = false) {
   const tab = await tabInfo(tabId);
   const t = await getTab(tabId);
   const it = t.items.find(i => i.id === itemId);
@@ -777,15 +810,17 @@ async function download(tabId, itemId, ch) {
   if (await where() === 'server') {
     const job = await srv.add({ ...req, user_agent: navigator.userAgent });
     await withTab(tabId, t => { t.dl[itemId] = { job: job.id, ch: ch || {} }; });
+    await rememberOwn(tabId, 'jobs', job.id);
     return { ...job, label: chLabel(it, ch), login: 'server' };
   }
-  const login = await withLogin(req, tabId, tab, req.url);
+  const login = await withLogin(req, tabId, tab, req.url, privileged);
   const job = await native('download', { req }, DL_WAIT).catch(withState(login));
   await withTab(tabId, t => { t.dl[itemId] = { job: job.id, ch: ch || {} }; });
+  await rememberOwn(tabId, 'jobs', job.id);
   return { ...job, label: chLabel(it, ch), login };
 }
 
-async function downloadUrl(tabId, url, ch) {
+async function downloadUrl(tabId, url, ch, privileged = false) {
   const tab = await tabInfo(tabId);
   url = canonicalPage(url);
   const isPage = url === canonicalPage(tab.url || '');
@@ -795,7 +830,7 @@ async function downloadUrl(tabId, url, ch) {
   const req = request(it, tab, ch);
   if (!isPage) req.page_title = null;
   const toSrv = await where() === 'server';
-  const login = toSrv ? 'server' : await withLogin(req, tabId, tab, req.url);
+  const login = toSrv ? 'server' : await withLogin(req, tabId, tab, req.url, privileged);
   const job = toSrv ? await srv.add({ ...req, user_agent: navigator.userAgent }) : await native('download', { req }, DL_WAIT).catch(withState(login));
   // 面板里对应的那一行也显示进度
   let added = false;
@@ -813,6 +848,7 @@ async function downloadUrl(tabId, url, ch) {
     }
     if (hit) t.dl[hit.id] = { job: job.id, ch: ch || {} };
   });
+  await rememberOwn(tabId, 'jobs', job.id);
   if (added) {
     badge(tabId);
     chrome.tabs.sendMessage(tabId, { t: 'items-changed' }).catch(() => {});
@@ -863,8 +899,14 @@ async function check(tabId, itemId, url, urls) {
   // 去向是我的服务器：查的是服务器的素材库（点「下载过了」打开的也是服务器的网页）。
   // 服务器现在连不上（只用服务器的人，去向还是它）：不问，当没下过——问的话清晰度菜单要等到这个请求超时
   const st = await srv.sure().catch(() => ({ st: 'none' }));
-  if (await where(st).catch(() => 'local') === 'server') return st.st === 'ok' ? srv.downloaded(req).catch(() => ({ found: false })) : { found: false };
-  try { return await native('check', { req }, 8000); } catch { return { found: false }; }
+  let res = { found: false };
+  if (await where(st).catch(() => 'local') === 'server') {
+    res = st.st === 'ok' ? await srv.downloaded(req).catch(() => ({ found: false })) : { found: false };
+  } else {
+    try { res = await native('check', { req }, 8000); } catch { res = { found: false }; }
+  }
+  if (res && res.found && res.assetId != null) await rememberOwn(tabId, 'assets', res.assetId);
+  return res;
 }
 
 /** 这几个任务现在的状态：这台电脑上的问 Captae，服务器上的（编号不小于 SRV_BASE）问服务器，合在一起回。
@@ -889,7 +931,7 @@ async function openTarget(target, sender) {
 }
 
 /* 标题、时长、封面、各清晰度大小。整页的要问 yt-dlp，几秒钟；结果记在条目上 */
-async function probe(tabId, itemId, url) {
+async function probe(tabId, itemId, url, privileged = false) {
   const t = await getTab(tabId);
   const it = itemId ? t.items.find(i => i.id === itemId) : null;
   if (it && it.probe) return it.probe;
@@ -904,7 +946,7 @@ async function probe(tabId, itemId, url) {
     if (conn === null) await connState().catch(() => {});
     if (conn !== 'ok') return {};
   }
-  const login = await withLogin(msg, tabId, tab, target);
+  const login = await withLogin(msg, tabId, tab, target, privileged);
   const r = await native('probe', msg, 60000).catch(withState(login));
   if (it) await withTab(tabId, t => {
     const x = t.items.find(i => i.id === itemId); if (!x) return;
@@ -929,7 +971,7 @@ async function tabMedia(tabId) {
 }
 
 /* 发给 AI。item：多视频的帖子里只发第几个（content.js 比对过网页上的是哪一个），Captae 下载时带 --playlist-items */
-async function share(tabId, itemId, url, item) {
+async function share(tabId, itemId, url, item, privileged = false) {
   const tab = await tabInfo(tabId);
   let target = url, title = tab.title;
   if (itemId) {
@@ -939,18 +981,20 @@ async function share(tabId, itemId, url, item) {
   const opts = { url: canonicalPage(target || tab.url), page_title: title, headers: refererFor(tab.url, target || tab.url) };
   if (Number.isInteger(item) && item > 0) opts.playlist_item = item;
   // 带上这个网站的登录状态（和下载同一套取法、同一个开关，cookies 放在 opts 里）：Captae 交给按网址下载那一步，只用这一次
-  const login = await withLogin(opts, tabId, tab, opts.url);
+  const login = await withLogin(opts, tabId, tab, opts.url, privileged);
   const r = await native('share', { opts }).catch(withState(login));
+  if (r && r.task != null) await rememberOwn(tabId, 'tasks', r.task);
   return { ...r, login };
 }
 
 /* 菜单「字幕」那一节：按网址只下网站上的一条字幕（Captae 的后台任务，回 {task}，网页卡片用 task 轮询）。
  * 带上这个网站的登录状态（同一套取法、同一个开关）：B 站的 CC、AI 字幕要登录 */
-async function subs(tabId, url, code, title, translate) {
+async function subs(tabId, url, code, title, translate, privileged = false) {
   const tab = await tabInfo(tabId);
   const opts = { url: canonicalPage(url || tab.url), code: String(code || ''), title: title || null, translate: !!translate };
-  const login = await withLogin(opts, tabId, tab, opts.url);
+  const login = await withLogin(opts, tabId, tab, opts.url, privileged);
   const r = await native('subs', { opts }).catch(withState(login));
+  if (r && r.task != null) await rememberOwn(tabId, 'tasks', r.task);
   return { ...r, login };
 }
 
@@ -1049,12 +1093,24 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         await withTab(tabId, t => { t.qual[m.itemId] = m.ch; });
         if (m.ch && m.ch.q) await chrome.storage.local.set(settingsPatch({ qpref: m.ch.q }));
         return true;
-      case 'download': return download(tabId, m.itemId, m.ch);
-      case 'download-url': return downloadUrl(tabId, m.url, m.ch);
-      case 'stop': return stop(tabId, m.itemId, m.job);
-      case 'save': return save(m.job || ((await getTab(tabId)).dl[m.itemId] || {}).job);
+      case 'download': return download(tabId, m.itemId, m.ch, fromPanel);
+      case 'download-url': return downloadUrl(tabId, m.url, m.ch, fromPanel);
+      case 'stop': {
+        if (!fromPanel) {
+          const t = await getTab(own);
+          const jid = m.job || (m.itemId && t.dl[m.itemId] && t.dl[m.itemId].job);
+          if (jid != null && !ownsJob(t, jid)) throw new Error('unknown job');
+        }
+        return stop(tabId, m.itemId, m.job);
+      }
+      case 'save': {
+        const t = await getTab(tabId);
+        const jid = m.job || (t.dl[m.itemId] || {}).job;
+        if (!fromPanel && !ownsJob(t, jid)) throw new Error('unknown job');
+        return save(jid);
+      }
       case 'check': return check(tabId, m.itemId, m.url, m.urls);
-      case 'probe': return probe(tabId, m.itemId, m.url);
+      case 'probe': return probe(tabId, m.itemId, m.url, fromPanel);
       case 'head': {
         // 只为了在菜单里显示大小。登录状态只带给和这个网页同一个网站的地址，不跟跳转，内网的不问
         if (!/^https?:\/\//.test(m.url || '') || !pageMayFetch(m.url, sender)) return 0;
@@ -1062,13 +1118,45 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         return r && r.ok ? +r.headers.get('content-length') || 0 : 0;
       }
       case 'tab-media': return tabMedia(tabId);
-      case 'jobs': return jobsOf(m.ids);
-      case 'share': return share(tabId, m.itemId, m.url, m.item);
-      case 'subs': return subs(tabId, m.url, m.code, m.title, m.translate);
-      case 'task': return native('task', { task: m.id });
-      case 'task-cancel': return native('task-cancel', { task: m.id });
-      case 'recopy': return native('recopy', { task: m.id });
-      case 'open': return openTarget(m.target, sender);
+      case 'jobs': {
+        let ids = Array.isArray(m.ids) ? m.ids : [];
+        if (!fromPanel) {
+          const t = await getTab(own);
+          ids = ids.filter(id => ownsJob(t, id));
+          if (!ids.length) return [];
+        }
+        const list = await jobsOf(ids);
+        if (tabId != null) {
+          for (const j of list) if (j && j.assetId != null) await rememberOwn(tabId, 'assets', j.assetId);
+        }
+        return list;
+      }
+      case 'share': return share(tabId, m.itemId, m.url, m.item, fromPanel);
+      case 'subs': return subs(tabId, m.url, m.code, m.title, m.translate, fromPanel);
+      case 'task': {
+        if (!fromPanel && !ownsTask(await getTab(own), m.id)) throw new Error('unknown task');
+        const r = await native('task', { task: m.id });
+        if (tabId != null && r && r.result && r.result.assetId != null) await rememberOwn(tabId, 'assets', r.result.assetId);
+        return r;
+      }
+      case 'task-cancel': {
+        if (!fromPanel && !ownsTask(await getTab(own), m.id)) throw new Error('unknown task');
+        return native('task-cancel', { task: m.id });
+      }
+      case 'recopy': {
+        if (!fromPanel && !ownsTask(await getTab(own), m.id)) throw new Error('unknown task');
+        return native('recopy', { task: m.id });
+      }
+      case 'open': {
+        if (!fromPanel) {
+          const target = m.target || {};
+          const t = await getTab(own);
+          if (target.job != null && !ownsJob(t, target.job)) throw new Error('unknown job');
+          if (target.task != null && !ownsTask(t, target.task)) throw new Error('unknown task');
+          if (target.asset != null && !ownsAsset(t, target.asset) && !(await isCloned(own, target.asset))) throw new Error('unknown asset');
+        }
+        return openTarget(m.target, sender);
+      }
       // 只收设置表里的那几样（lib/settings.js）：这条消息网页部件也发，不能让它借这里改去向、登录状态的开关这些
       case 'settings': await chrome.storage.local.set(settingsPatch(m.patch)); broadcastSettings(); return settings();
       case 'get-settings': return settings();
@@ -1096,6 +1184,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         await saves.check(own, m.session);
         const r = await webImport(m.session, 'page', m.meta || {});
         await saves.end(own, m.session);
+        if (r && r.id != null) await rememberOwn(own, 'assets', r.id);
         return { id: r.id };
       }
       // 存网页交给 Captae 没成、改存到下载文件夹：暂存的也删掉
@@ -1103,14 +1192,28 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       // 复刻整站（lib/clone.js）：在录制窗口里录，进度和结果发回点开始的那个标签页的卡片
       case 'clone-start': {
         if (!sender.tab) throw new Error('no tab');
+        if (!fromPanel && !(await chrome.tabs.get(sender.tab.id)).active) throw new Error('not the active tab');
         const src = sender.tab.id;
-        cloner.start({ srcTab: src, scope: m.scope === 'site' ? 'site' : 'page', notify: async msg => { if (msg.t === 'clone-done') await cloned(src, msg.id); chrome.tabs.sendMessage(src, msg).catch(() => {}); } });
+        const sess = cloner.start({ srcTab: src, scope: m.scope === 'site' ? 'site' : 'page', notify: async msg => { if (msg.t === 'clone-done') await cloned(src, msg.id); chrome.tabs.sendMessage(src, msg).catch(() => {}); } });
+        if (sess) await rememberOwn(src, 'clones', sess);
         return true;
       }
-      case 'clone-stop': cloner.stop(m.how); return true;
+      case 'clone-stop': {
+        if (!fromPanel && cloner.owner() !== own) throw new Error('unknown clone');
+        cloner.stop(m.how);
+        return true;
+      }
       // 录完了、放进素材库没成（Captae 中途退出了……）：卡片上的「打开 Captae 并放进素材库」「不要了」
-      case 'clone-retry': { const r = await cloner.retry(m.session); await cloned(own, r.id); return r; }
-      case 'clone-discard': return cloner.discard(m.session);
+      case 'clone-retry': {
+        if (!fromPanel && !ownsClone(await getTab(own), m.session)) throw new Error('unknown clone');
+        const r = await cloner.retry(m.session);
+        await cloned(own, r.id);
+        return r;
+      }
+      case 'clone-discard': {
+        if (!fromPanel && !ownsClone(await getTab(own), m.session)) throw new Error('unknown clone');
+        return cloner.discard(m.session);
+      }
       // 用 AI 复刻成可改的工程（popup/ai.html）：magpie 网关在哪、复刻过的网站、回放服务的地址、写工程、截工程的图
       // 除了问一句「有没有 magpie」、打开这一页刚复刻好的，都只给插件自己的页面用
       case 'magpie': { const r = await native('magpie', {}, 5000); return fromPanel ? r : {}; }
@@ -1287,6 +1390,6 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
   const act = info.menuItemId === 'captae-dl' ? { t: 'ctx-download', url } : { t: 'ctx-share', url };
   chrome.tabs.sendMessage(tab.id, act).catch(() => {
-    (info.menuItemId === 'captae-dl' ? downloadUrl(tab.id, url) : share(tab.id, null, url)).catch(() => {});
+    (info.menuItemId === 'captae-dl' ? downloadUrl(tab.id, url, undefined, true) : share(tab.id, null, url, undefined, true)).catch(() => {});
   });
 });

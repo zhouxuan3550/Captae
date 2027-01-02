@@ -507,14 +507,16 @@ const PROBE_TTL: Duration = Duration::from_secs(600);
 type ProbeCache = std::sync::Mutex<HashMap<String, (std::time::Instant, Probed)>>;
 static PROBE_CACHE: std::sync::LazyLock<ProbeCache> = std::sync::LazyLock::new(Default::default);
 
-/// 缓存的键；这次不该用缓存时 None（桌面端同样开启 10 分钟缓存，避免预览和入队重复拉起 yt-dlp；键中带入 yt-dlp 路径以隔离切换版本或单测 mock）
+/// 缓存的键；这次不该用缓存时 None（桌面端同样开启 10 分钟缓存，避免预览和入队重复拉起 yt-dlp；键中带入 yt-dlp 路径、SSRF 边界与有效代理配置）
 fn probe_cache_key(tools: &Toolbox, r: &ProbeReq<'_>) -> Option<String> {
     if r.auth.is_some_and(|a| !a.is_empty()) || !r.extra.is_empty() {
         return None;
     }
     let exe = tools.runner.locate(tools, Tool::YtDlp).ok().map(|p| p.display().to_string()).unwrap_or_default();
+    let eff = tools.proxy();
+    let proxy = format!("{}|{}|{}|{}", eff.mode, eff.http.as_deref().unwrap_or(""), eff.https.as_deref().unwrap_or(""), eff.no_proxy.join(","));
     let headers = serde_json::to_string(r.headers).unwrap_or_default();
-    Some(format!("{exe}\n{}\n{:?}\n{}\n{headers}", crate::detect::canonical(r.url), r.item, r.record_live))
+    Some(format!("{exe}\nblock={}\nproxy={proxy}\n{}\n{:?}\n{}\n{headers}", tools.block_internal, crate::detect::canonical(r.url), r.item, r.record_live))
 }
 
 fn probe_cached(key: &str) -> Option<Probed> {

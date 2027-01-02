@@ -88,9 +88,17 @@ pub fn start_with(core: Core, t: Timing) -> Background {
             tokio::time::sleep(t.subs_every).await;
         }
     });
+    // 后台预热 yt-dlp 常驻 Worker（延迟 2 秒避开首帧渲染，让用户的首次探测免除 PyInstaller 冷启动）
+    let warmup = {
+        let c = c2.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            crate::engine::ytdlp_worker::warmup(&c.toolbox()).await;
+        })
+    };
     // 搜画面的后台队列（vision/index.rs，启动 45 秒后开始）：一条条看素材里的画面，空闲时做；开关关着、模型没下时只是等着
     let frames = crate::vision::index::spawn(c2);
-    Background { tasks: vec![sweep, backfill, subs, frames] }
+    Background { tasks: vec![sweep, backfill, subs, warmup, frames] }
 }
 
 /// 看一遍到期的订阅，有就查，查出新的发 `subs` 事件。回查了几个

@@ -118,14 +118,73 @@ pub async fn probe_ext(tools: &Toolbox, http: &reqwest::Client, url: &str, heade
     }
 }
 
+/// 探测缓存键：隔离 SSRF 开关（block_internal）、有效代理配置、请求头摘要与登录身份 SHA-256 摘要（不留明文 Cookie）
+fn probe_cache_key(tools: &Toolbox, url: &str, headers: &BTreeMap<String, String>, auth: &Auth) -> String {
+    use sha2::{Digest, Sha256};
+    let eff = tools.proxy();
+    let mut hh = Sha256::new();
+    for (k, v) in headers {
+        hh.update(k.as_bytes());
+        hh.update([0]);
+        hh.update(v.as_bytes());
+        hh.update([0]);
+    }
+    let headers_hash = hex::encode(hh.finalize());
+    let auth_hash = if auth.is_empty() {
+        String::new()
+    } else {
+        let mut ah = Sha256::new();
+        if let Some(b) = &auth.browser {
+            ah.update(b"browser:");
+            ah.update(b.as_bytes());
+            ah.update([0]);
+        }
+        if let Some(ua) = &auth.user_agent {
+            ah.update(b"ua:");
+            ah.update(ua.as_bytes());
+            ah.update([0]);
+        }
+        if let Some(imp) = &auth.impersonate {
+            ah.update(b"imp:");
+            ah.update(imp.as_bytes());
+            ah.update([0]);
+        }
+        let mut pairs: Vec<(&str, &str, &str, &str)> = auth
+            .cookies
+            .iter()
+            .map(|c| (c.domain.as_str(), c.path.as_str(), c.name.as_str(), c.value.as_str()))
+            .collect();
+        pairs.sort_unstable();
+        for (d, p, n, v) in pairs {
+            ah.update(d.as_bytes());
+            ah.update([0]);
+            ah.update(p.as_bytes());
+            ah.update([0]);
+            ah.update(n.as_bytes());
+            ah.update([0]);
+            ah.update(v.as_bytes());
+            ah.update([0]);
+        }
+        hex::encode(ah.finalize())
+    };
+    format!(
+        "{url}\nblock={}\nproxy={}|{}|{}|{}\nh={headers_hash}\na={auth_hash}",
+        tools.block_internal,
+        eff.mode,
+        eff.http.as_deref().unwrap_or(""),
+        eff.https.as_deref().unwrap_or(""),
+        eff.no_proxy.join(","),
+    )
+}
+
 async fn probe_with(tools: &Toolbox, http: &reqwest::Client, url: &str, headers: &BTreeMap<String, String>, auth: &Auth) -> Result<ProbeInfo> {
     // 跳转包装、B 站语言前缀、Dropbox 分享页、Commons 文件页先理顺（detect::canonical）
     let url = &crate::detect::canonical(url);
     // 内网地址：要拦时（`tools.block_internal`，调用方按模式和来源填）先查，查在缓存前面——
     // 桌面端自己读过的内网地址，插件再来问也不拿缓存里的回它。`http` 由调用方给带检查的那一个（Core::http_for）
     crate::net::guard_url(tools, url).await?;
-    // 带了 cookies 的结果另外缓存（登录以后能看到的清晰度可能更多）
-    let key = if auth.is_empty() { url.to_string() } else { format!("{url}#login") };
+    // 按 block_internal / 代理 / 请求头 / 登录身份摘要隔离缓存
+    let key = probe_cache_key(tools, url, headers, auth);
     if let Some(v) = cached(&key) {
         return Ok(v);
     }
@@ -369,5 +428,84 @@ mod tests {
         remember("https://cache.test/a.mp4", &v);
         assert_eq!(cached("https://cache.test/a.mp4").unwrap().size, Some(3));
         assert!(cached("https://cache.test/b.mp4").is_none());
+    }
+
+    #[test]
+    fn cache_key_isolates_ssrf_proxy_headers_and_cookie_identity_without_plaintext() {
+        let mut tb_local = Toolbox::default();
+        tb_local.proxy_mode = "none".into();
+        let mut tb_web = tb_local.clone();
+        tb_web.block_internal = true;
+        let mut tb_proxy = tb_local.clone();
+        tb_proxy.proxy_mode = "manual".into();
+        tb_proxy.proxy_url = "http://127.0.0.1:7890".into();
+
+        let h0 = BTreeMap::new();
+        let mut h1 = BTreeMap::new();
+        h1.insert("Referer".into(), "https://a.example".into());
+        let a0 = Auth::default();
+        let a1 = Auth {
+            cookies: vec![Cookie {
+                domain: ".example.com".into(),
+                name: "sid".into(),
+                value: "top-secret-token".into(),
+                path: "/".into(),
+                secure: true,
+                http_only: true,
+                expires: None,
+                host_only: false,
+            }],
+            ..Default::default()
+        };
+        let a2 = Auth {
+            cookies: vec![Cookie {
+                domain: ".example.com".into(),
+                name: "a".into(),
+                value: "1".into(),
+                path: "/".into(),
+                secure: false,
+                http_only: false,
+                expires: None,
+                host_only: false,
+            }],
+            ..Default::default()
+        };
+
+        let k_local = probe_cache_key(&tb_local, "https://example.com/v.mp4", &h0, &a0);
+        let k_web = probe_cache_key(&tb_web, "https://example.com/v.mp4", &h0, &a0);
+        let k_proxy = probe_cache_key(&tb_proxy, "https://example.com/v.mp4", &h0, &a0);
+        let k_hdr = probe_cache_key(&tb_local, "https://example.com/v.mp4", &h1, &a0);
+        let k_auth1 = probe_cache_key(&tb_local, "https://example.com/v.mp4", &h0, &a1);
+        let k_auth2 = probe_cache_key(&tb_local, "https://example.com/v.mp4", &h0, &a2);
+
+        assert_ne!(k_local, k_web, "block_internal 必须隔离缓存");
+        assert_ne!(k_local, k_proxy, "代理配置必须隔离缓存");
+        assert_ne!(k_local, k_hdr, "请求头必须隔离缓存");
+        assert_ne!(k_auth1, k_auth2, "不同 Cookie 身份不得共享 #login 缓存");
+        assert!(!k_auth1.contains("top-secret-token"), "缓存键不得含明文 Cookie");
+    }
+
+    #[tokio::test]
+    async fn guarded_probe_does_not_hit_unguarded_redirect_cache() {
+        let (addr, _) = crate::net::testkit::local_site(b"secret-internal-video".to_vec()).await;
+        let port = addr.port();
+        crate::net::test_dns::set("redir-b5.captae.test", &["127.0.0.1"], true);
+        let secret = format!("http://127.0.0.1:{port}/internal.mp4");
+        let enc: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+        let pub_url = format!("http://redir-b5.captae.test:{port}/go.mp4?to={enc}");
+
+        let eff = crate::net::effective_from("none", "");
+        let mut tb_local = Toolbox::default();
+        tb_local.proxy_mode = "none".into();
+        let http_local = reqwest::Client::builder().no_proxy().resolve("redir-b5.captae.test", addr).build().unwrap();
+        let ok = probe(&tb_local, &http_local, &pub_url, &BTreeMap::new()).await.unwrap();
+        assert_eq!(ok.kind, "file");
+
+        // 同链接以 block_internal=true 再探：不得命中上面的缓存，且 302 到 127.0.0.1 必须被拦
+        let mut tb_web = tb_local.clone();
+        tb_web.block_internal = true;
+        let http_web = crate::net::build_guarded(&eff);
+        let err = probe(&tb_web, &http_web, &pub_url, &BTreeMap::new()).await.unwrap_err();
+        assert_eq!(crate::errors::failure_in(&err).and_then(|f| f.reason.as_deref()), Some("internal_address"));
     }
 }

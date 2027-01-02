@@ -473,6 +473,7 @@ export function createCloner({ native, webImport }) {
 
   return {
     busy: () => !!run,
+    owner: () => (run ? run.srcTab : null),
     /** 录制窗口里的网页部件交来的定格版、大纲收不收：正在录的这一次、录制的那个标签页、这两种文件，加起来不超过上限 */
     accepts(tabId, session, path, size) {
       const r = run;
@@ -499,6 +500,7 @@ export function createCloner({ native, webImport }) {
           notify({ t: 'clone-failed', e: e.message, code: e.code });
         },
       ).finally(() => { if (run === r) run = null; });
+      return r.session;
     },
     /** 卡片上的「打开 Captae 并放进素材库」：再交一次（Captae 没开就打开它）。返回和 clone-done 一样的 { id, pages, files, bytes, full } */
     async retry(session) {
