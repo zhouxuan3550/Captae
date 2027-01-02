@@ -527,5 +527,9 @@
   "这台电脑缺少微软的 Visual C++ 运行库。装上以后重新打开 Captae 再试：{url}": "Auf diesem Computer fehlt die Visual C++-Laufzeit von Microsoft. Installieren Sie sie, öffnen Sie Captae neu und versuchen Sie es erneut: {url}",
   "ONNX Runtime 的库加载不了：{error}": "Die Bibliothek ONNX Runtime konnte nicht geladen werden: {error}",
   "这个配置文件里已经有自定义格式的 captae 设置，Captae 没有改动它。请用「复制」手动合并": "Diese Konfigurationsdatei enthält bereits einen benutzerdefinierten captae-Eintrag. Captae hat sie nicht geändert. Nutze „Kopieren“ zum manuellen Einfügen",
-  "这个配置文件的 TOML 语法有未闭合的字符串，Captae 没有改动它。请先手动修好，或者用「复制」自己粘贴": "Diese Konfigurationsdatei enthält eine nicht geschlossene TOML-Zeichenkette. Captae hat sie nicht geändert. Korrigiere sie manuell oder nutze „Kopieren“"
+  "这个配置文件的 TOML 语法有未闭合的字符串，Captae 没有改动它。请先手动修好，或者用「复制」自己粘贴": "Diese Konfigurationsdatei enthält eine nicht geschlossene TOML-Zeichenkette. Captae hat sie nicht geändert. Korrigiere sie manuell oder nutze „Kopieren“",
+  "找不到本机 Codex，请先安装并登录 Codex CLI": "Lokales Codex wurde nicht gefunden. Installiere zuerst die Codex-CLI und melde dich an",
+  "本机 Codex 调用失败：{error}": "Aufruf von lokalem Codex fehlgeschlagen: {error}",
+  "本机 Codex 响应超时": "Zeitüberschreitung bei lokalem Codex",
+  "本机 Codex 还没登录或登录已过期，请先在终端运行 codex login": "Lokales Codex ist nicht angemeldet oder die Sitzung ist abgelaufen. Führe zuerst `codex login` im Terminal aus"
 }

@@ -14,7 +14,12 @@ use base64::Engine;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+
+/// 复用本机已登录 Codex 账号（通过官方 `codex exec` 子进程）时的虚拟接口地址
+pub const CODEX_URL: &str = "codex://local";
 
 #[derive(Debug, Clone)]
 pub struct Llm {
@@ -24,16 +29,36 @@ pub struct Llm {
 }
 
 impl Llm {
-    /// 设置里填了地址和模型才算有（密钥可以没有：本地的 Ollama、LM Studio 不要）
+    /// 设置里填了地址和模型才算有（密钥可以没有：本地的 Ollama、LM Studio、本机 Codex 不要）
     pub fn from_settings(s: &crate::Settings) -> Option<Llm> {
-        if s.llm_base_url.trim().is_empty() || s.llm_model.trim().is_empty() {
+        let base = s.llm_base_url.trim();
+        let model = s.llm_model.trim();
+        if base.is_empty() {
             return None;
         }
-        Some(Llm { base_url: s.llm_base_url.trim().into(), model: s.llm_model.trim().into(), api_key: s.llm_api_key.trim().into() })
+        if base.eq_ignore_ascii_case(CODEX_URL) {
+            return Some(Llm {
+                base_url: CODEX_URL.into(),
+                model: if model.is_empty() { "default".into() } else { model.into() },
+                api_key: String::new(),
+            });
+        }
+        if model.is_empty() {
+            return None;
+        }
+        Some(Llm { base_url: base.into(), model: model.into(), api_key: s.llm_api_key.trim().into() })
+    }
+
+    /// 是否走本机已登录的 Codex 账号（`codex exec`）
+    pub fn is_codex(&self) -> bool {
+        self.base_url.trim().eq_ignore_ascii_case(CODEX_URL)
     }
 
     /// 接受 `https://api.openai.com/v1`、`http://localhost:11434/v1`，也接受直接填到 `/chat/completions` 的地址。
     pub fn endpoint(&self) -> String {
+        if self.is_codex() {
+            return CODEX_URL.into();
+        }
         let b = self.base_url.trim().trim_end_matches('/');
         if b.ends_with("/chat/completions") {
             b.to_string()
@@ -42,8 +67,11 @@ impl Llm {
         }
     }
 
-    /// 接口的主机名（界面上「会发给 api.deepseek.com」）
+    /// 接口的主机名（界面上「会发给 api.deepseek.com」；本机 Codex 显示为 Codex）
     pub fn host(&self) -> String {
+        if self.is_codex() {
+            return "Codex".into();
+        }
         reqwest::Url::parse(&self.endpoint()).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| self.base_url.clone())
     }
 
@@ -188,8 +216,11 @@ fn next_try(body: &str, temperature: bool, json_format: bool) -> Option<(bool, b
     json_format.then_some((temperature, false))
 }
 
-/// 问一次。服务不认某个参数（回 400）时去掉它再问，见 [`next_try`]
+/// 问一次。服务不认某个参数（回 400）时去掉它再问，见 [`next_try`]；本机 Codex 走 `codex exec`
 pub async fn chat(http: &reqwest::Client, llm: &Llm, c: &Chat) -> Result<Reply> {
+    if llm.is_codex() {
+        return send_codex(llm, c).await;
+    }
     let (mut temperature, mut json_format) = (!c.think, c.json);
     loop {
         match send(http, llm, c, json_format, temperature).await {
@@ -202,6 +233,223 @@ pub async fn chat(http: &reqwest::Client, llm: &Llm, c: &Chat) -> Result<Reply> 
             }
             r => return r,
         }
+    }
+}
+
+/// 查找本机 `codex` 可执行文件（兼容访达启动的最小 PATH，依次查环境变量、tools::which 与常见安装目录）
+fn find_codex() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("CAPTAE_CODEX_BIN").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    if let Some(p) = crate::tools::which("codex") {
+        return Some(p);
+    }
+    let home = crate::util::home_dir();
+    let mut extra = vec![home.join(".npm-global/bin/codex"), home.join(".bun/bin/codex"), home.join(".cargo/bin/codex")];
+    if cfg!(target_os = "macos") {
+        extra.push(PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"));
+    }
+    if cfg!(windows) {
+        extra.push(home.join(r"AppData\Roaming\npm\codex.exe"));
+    }
+    extra.into_iter().find(|p| p.is_file())
+}
+
+fn codex_child_path(bin: &Path) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = vec![];
+    if let Some(parent) = bin.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    if let Some(existing) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&existing) {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    let home = crate::util::home_dir();
+    for d in [PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin"), home.join(".local/bin")] {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+fn ext_of_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "jpg",
+    }
+}
+
+async fn send_codex(llm: &Llm, c: &Chat) -> Result<Reply> {
+    let bin = find_codex().ok_or_else(|| anyhow!(tr!("找不到本机 Codex，请先安装并登录 Codex CLI")))?;
+    send_codex_with(&bin, llm, c).await
+}
+
+struct CodexTempDir(PathBuf);
+
+impl CodexTempDir {
+    fn new() -> Result<Self> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("captae-codex-{}-{t}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(Self(dir))
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for CodexTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn send_codex_with(bin: &Path, llm: &Llm, c: &Chat) -> Result<Reply> {
+    let tmp = CodexTempDir::new().context("codex tempdir")?;
+    let out_file = tmp.path().join("last-message.txt");
+
+    // 组合提示词并收集附带图片（Part::ImageBytes 落入临时文件，Part::Image 直接复用缩略图路径）
+    let mut images: Vec<PathBuf> = vec![];
+    let mut user_text = String::new();
+    for part in &c.user {
+        match part {
+            Part::Text(t) => {
+                if !user_text.is_empty() {
+                    user_text.push('\n');
+                }
+                user_text.push_str(t);
+            }
+            Part::Image(path) => {
+                if !path.is_file() {
+                    bail!(tr!("读不了图片：{path}", path = path.display()));
+                }
+                images.push(path.clone());
+                if !user_text.is_empty() {
+                    user_text.push('\n');
+                }
+                user_text.push_str(&format!("[Attached image #{}]", images.len()));
+            }
+            Part::ImageBytes(bytes, mime) => {
+                let p = tmp.path().join(format!("img-{}.{}", images.len() + 1, ext_of_mime(mime)));
+                std::fs::write(&p, bytes)?;
+                images.push(p);
+                if !user_text.is_empty() {
+                    user_text.push('\n');
+                }
+                user_text.push_str(&format!("[Attached image #{}]", images.len()));
+            }
+        }
+    }
+
+    let mut prompt = String::new();
+    if !c.system.trim().is_empty() {
+        prompt.push_str("System instructions:\n");
+        prompt.push_str(c.system.trim());
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str("User request:\n");
+    prompt.push_str(&user_text);
+    prompt.push_str("\n\nAnswer directly without running shell commands or tools.");
+    if c.json {
+        prompt.push_str(" Reply with raw JSON only.");
+    }
+    prompt.push('\n');
+
+    let model = llm.model.trim();
+    let custom_model = !model.is_empty() && !model.eq_ignore_ascii_case("default") && !model.eq_ignore_ascii_case("auto");
+
+    // 首次用完整隔离参数（--ignore-user-config 防止拉起 MCP 形成自循环，同时保留 CODEX_HOME 登录态）；
+    // 兼容旧版 codex CLI：若报 unexpected argument，自动回退到精简核心参数重试一次
+    let mut strict = true;
+    loop {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.arg("exec")
+            .arg("--skip-git-repo-check")
+            .arg("--ephemeral")
+            .arg("--sandbox")
+            .arg("read-only")
+            .arg("--color")
+            .arg("never")
+            .arg("-C")
+            .arg(tmp.path());
+        if strict {
+            cmd.arg("--ignore-user-config")
+                .arg("--ignore-rules")
+                .arg("--no-read-memories")
+                .arg("--no-subagents")
+                .arg("--web-search")
+                .arg("disabled")
+                .arg("--effort")
+                .arg(if c.think { "medium" } else { "low" });
+        }
+        if custom_model {
+            cmd.arg("-m").arg(model);
+        }
+        for img in &images {
+            cmd.arg("-i").arg(img);
+        }
+        cmd.arg("-o").arg(&out_file).arg("-");
+        cmd.env("PATH", codex_child_path(bin));
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(windows)]
+        crate::tools::no_window(&mut cmd);
+
+        let mut child = cmd.spawn().map_err(|e| anyhow!(tr!("本机 Codex 调用失败：{error}", error = e)))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        let output = tokio::time::timeout(c.timeout, child.wait_with_output())
+            .await
+            .map_err(|_| anyhow!(tr!("本机 Codex 响应超时")))?
+            .map_err(|e| anyhow!(tr!("本机 Codex 调用失败：{error}", error = e)))?;
+
+        if output.status.success() {
+            let text = std::fs::read_to_string(&out_file).unwrap_or_default().trim().to_string();
+            if text.is_empty() {
+                bail!(tr!("AI 模型没有返回内容"));
+            }
+            return Ok(Reply { text, usage: Usage::default() });
+        }
+
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let low = stderr.to_ascii_lowercase();
+        if strict && (low.contains("unexpected argument") || low.contains("unrecognized option")) {
+            strict = false;
+            continue;
+        }
+        if low.contains("not logged in")
+            || low.contains("codex login")
+            || low.contains("unauthorized")
+            || low.contains("401")
+            || low.contains("authentication")
+            || low.contains("sign in")
+        {
+            bail!(tr!("本机 Codex 还没登录或登录已过期，请先在终端运行 codex login"));
+        }
+        let detail = stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("unknown error")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        bail!(tr!("本机 Codex 调用失败：{error}", error = detail));
     }
 }
 
@@ -465,5 +713,39 @@ mod tests {
         let e = chat(&reqwest::Client::new(), &llm, &Chat::new("s", vec![Part::Text("u".into())])).await.unwrap_err();
         assert_eq!(e.downcast_ref::<HttpError>().unwrap().status, 401);
         assert!(e.to_string().contains("密钥"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_exec_json_vision_and_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("fake-codex");
+        let log = dir.path().join("args.log");
+        // 假 codex：记录参数与图片，遇到 --ignore-user-config 时模拟一次旧版报错以测试回退，第二次正常写 -o
+        let script = format!(
+            "#!/bin/sh\nout=\"\"\nimg=\"\"\nprintf '%s\\n' \"$*\" >> '{}'\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n  if [ \"$prev\" = \"-i\" ]; then img=\"$a\"; fi\n  prev=\"$a\"\ndone\ncat >/dev/null\nif echo \"$*\" | grep -q -- '--ignore-user-config'; then\n  echo \"error: unexpected argument '--ignore-user-config'\" >&2\n  exit 2\nfi\nif [ -n \"$img\" ] && [ -f \"$img\" ]; then\n  printf '{{\"color\":\"red\"}}' > \"$out\"\nelse\n  printf '{{\"ok\":true}}' > \"$out\"\nfi\n",
+            log.display()
+        );
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let s = crate::Settings { llm_base_url: CODEX_URL.into(), llm_model: "".into(), ..Default::default() };
+        let llm = Llm::from_settings(&s).unwrap();
+        assert!(llm.is_codex());
+        assert_eq!(llm.host(), "Codex");
+        assert_eq!(llm.model, "default");
+
+        let r = send_codex_with(&fake, &llm, &Chat::new("sys", vec![Part::Text("hi".into())]).json()).await.unwrap();
+        assert_eq!(parse_json(&r.text).unwrap()["ok"], true);
+        let r_img = send_codex_with(&fake, &llm, &Chat::new("sys", vec![Part::Text("color".into()), Part::ImageBytes(RED_PNG, "image/png")]).json()).await.unwrap();
+        assert!(says_red(&r_img.text));
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(!logged.contains(" -m "), "default 模型不传 -m");
+
+        // 指定具体模型名时传 -m
+        let llm_m = Llm { base_url: CODEX_URL.into(), model: "gpt-5.4-mini".into(), api_key: String::new() };
+        send_codex_with(&fake, &llm_m, &Chat::new("sys", vec![Part::Text("hi".into())])).await.unwrap();
+        assert!(std::fs::read_to_string(&log).unwrap().contains("-m gpt-5.4-mini"));
     }
 }

@@ -482,5 +482,9 @@
   "这台电脑缺少微软的 Visual C++ 运行库。装上以后重新打开 Captae 再试：{url}": "這台電腦缺少微軟的 Visual C++ 執行階段。裝好以後重新開啟 Captae 再試：{url}",
   "ONNX Runtime 的库加载不了：{error}": "ONNX Runtime 的程式庫載入不了：{error}",
   "这个配置文件里已经有自定义格式的 captae 设置，Captae 没有改动它。请用「复制」手动合并": "這個設定檔裡已經有自訂格式的 captae 設定，Captae 沒有改動它。請用「複製」手動合併",
-  "这个配置文件的 TOML 语法有未闭合的字符串，Captae 没有改动它。请先手动修好，或者用「复制」自己粘贴": "這個設定檔的 TOML 語法有未閉合的字串，Captae 沒有改動它。請先手動修好，或者用「複製」自己貼上"
+  "这个配置文件的 TOML 语法有未闭合的字符串，Captae 没有改动它。请先手动修好，或者用「复制」自己粘贴": "這個設定檔的 TOML 語法有未閉合的字串，Captae 沒有改動它。請先手動修好，或者用「複製」自己貼上",
+  "找不到本机 Codex，请先安装并登录 Codex CLI": "找不到本機 Codex，請先安裝並登入 Codex CLI",
+  "本机 Codex 调用失败：{error}": "本機 Codex 呼叫失敗：{error}",
+  "本机 Codex 响应超时": "本機 Codex 回應逾時",
+  "本机 Codex 还没登录或登录已过期，请先在终端运行 codex login": "本機 Codex 還沒登入或登入已過期，請先在終端機執行 codex login"
 }

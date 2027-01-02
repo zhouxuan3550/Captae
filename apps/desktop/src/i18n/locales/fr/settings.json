@@ -130,7 +130,6 @@
   "标题只有账号名这类，整理时把封面发给模型看；模型看不了图时不发": "Si le titre d’un élément se résume à un nom de compte ou similaire, sa miniature est envoyée au modèle pendant l’organisation. Elle n’est pas envoyée si le modèle ne lit pas les images",
   "能看图": "Lit les images",
   "不能看图": "Ne lit pas les images",
-  "用你自己的模型服务和密钥：字幕翻译、素材库整理会用到": "Utilisez votre propre service de modèles et votre clé, pour traduire les sous-titres et organiser votre Bibliothèque",
   "模型服务": "Service de modèles",
   "选一个": "Choisir…",
   "在这台电脑上跑": "Fonctionne sur cet ordinateur",
@@ -181,5 +180,10 @@
   },
   "用户交流群": "Groupes d’utilisateurs",
   "微信群和 QQ 群，问问题、提建议、聊用法": "Groupes WeChat et QQ (en chinois) pour questions, idées et astuces",
-  "看二维码": "Voir les codes QR"
+  "看二维码": "Voir les codes QR",
+  "默认模型": "Modèle par défaut",
+  "用你自己的模型服务和密钥，或本机已登录的 Codex 账号：字幕翻译、素材库整理会用到": "Utilisez votre propre service de modèle avec clé API, ou votre compte Codex connecté sur cet ordinateur, pour la traduction de sous-titres et l’organisation de la bibliothèque",
+  "复用本机已登录的 Codex 账号，免密钥": "Utilise votre compte Codex connecté localement, sans clé API",
+  "模型（留 default 用默认）": "Modèle (laisser default pour le modèle par défaut)",
+  "直接调用本机已登录的 Codex CLI，不需要填 API 密钥": "Appelle directement la CLI Codex locale connectée, sans clé API nécessaire"
 }

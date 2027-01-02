@@ -130,7 +130,6 @@
   "标题只有账号名这类，整理时把封面发给模型看；模型看不了图时不发": "When an item's title is just an account name or similar, its thumbnail is sent to the model while organizing. It isn't sent if the model can't read images",
   "能看图": "Reads images",
   "不能看图": "Can't read images",
-  "用你自己的模型服务和密钥：字幕翻译、素材库整理会用到": "Use your own model service and key, for subtitle translation and organizing your library",
   "模型服务": "Model service",
   "选一个": "Choose…",
   "在这台电脑上跑": "Runs on this computer",
@@ -181,5 +180,10 @@
   },
   "用户交流群": "User groups",
   "微信群和 QQ 群，问问题、提建议、聊用法": "WeChat and QQ groups (in Chinese) for questions, ideas and tips",
-  "看二维码": "Show QR codes"
+  "看二维码": "Show QR codes",
+  "默认模型": "Default model",
+  "用你自己的模型服务和密钥，或本机已登录的 Codex 账号：字幕翻译、素材库整理会用到": "Use your own model service and API key, or a signed-in local Codex account for subtitle translation and library organizing",
+  "复用本机已登录的 Codex 账号，免密钥": "Uses your signed-in local Codex account, no API key needed",
+  "模型（留 default 用默认）": "Model (leave default to use account default)",
+  "直接调用本机已登录的 Codex CLI，不需要填 API 密钥": "Runs your signed-in local Codex CLI directly—no API key required"
 }

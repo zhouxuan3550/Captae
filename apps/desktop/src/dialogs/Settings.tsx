@@ -718,8 +718,9 @@ function Whisper() {
 
 /* ---------------- AI 模型（字幕翻译、素材库整理共用；core llm.rs） ---------------- */
 
-/** 常见的模型服务：选了填好地址（和确定的模型名）。都是 OpenAI 兼容接口。model 为空的要用户自己填，placeholder 给个样子 */
-const LLM_PRESETS: { id: string; name: string; url: string; model: string; placeholder: string; local?: boolean }[] = [
+/** 常见的模型服务：选了填好地址（和确定的模型名）。OpenAI 兼容接口 + 本机已登录 Codex 账号。model 为空的要用户自己填，placeholder 给个样子 */
+const LLM_PRESETS: { id: string; name: string; url: string; model: string; placeholder: string; local?: boolean; codex?: boolean }[] = [
+  { id: "codex", name: "Codex", url: "codex://local", model: "default", placeholder: "default", local: true, codex: true },
   { id: "deepseek", name: "DeepSeek", url: "https://api.deepseek.com", model: "deepseek-flash", placeholder: "deepseek-flash" },
   // gpt-5-mini 2026-12-11 停用（issue #24），换成 OpenAI 弃用页写的替代；已经填着旧名字的，核心库读设置时换（config.rs retire_models）
   { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-6.1-terra", placeholder: "gpt-6.1-terra" },
@@ -758,9 +759,10 @@ function AiModel({ s, open }: { s: Settings; open: boolean }) {
   useEffect(() => setTest({ st: "idle" }), [s.llmBaseUrl, s.llmModel, s.llmKeyHint]);
 
   const vision = s.llmVision === "yes" ? t("能看图") : s.llmVision === "no" ? t("不能看图") : "";
+  const shownModel = preset?.codex && s.llmModel === "default" ? t("默认模型") : s.llmModel;
   const sub = set
-    ? [preset?.name ?? bare(s.llmBaseUrl).slice(0, 40), s.llmModel, vision].filter(Boolean).join(" · ")
-    : t("用你自己的模型服务和密钥：字幕翻译、素材库整理会用到");
+    ? [preset?.name ?? bare(s.llmBaseUrl).slice(0, 40), shownModel, vision].filter(Boolean).join(" · ")
+    : t("用你自己的模型服务和密钥，或本机已登录的 Codex 账号：字幕翻译、素材库整理会用到");
 
   const runTest = () => {
     setTest({ st: "run" });
@@ -784,7 +786,14 @@ function AiModel({ s, open }: { s: Settings; open: boolean }) {
               const p = LLM_PRESETS.find((x) => x.id === v);
               if (p) setSettings({ llmBaseUrl: p.url, llmModel: p.model || (presetOf(s.llmBaseUrl)?.id === p.id ? s.llmModel : "") });
             }}
-            options={[...LLM_PRESETS.map((p) => ({ value: p.id, label: p.name, description: p.local ? t("在这台电脑上跑") : undefined })), { value: "custom", label: t("其他（自己填）") }]}
+            options={[
+              ...LLM_PRESETS.map((p) => ({
+                value: p.id,
+                label: p.name,
+                description: p.codex ? t("复用本机已登录的 Codex 账号，免密钥") : p.local ? t("在这台电脑上跑") : undefined,
+              })),
+              { value: "custom", label: t("其他（自己填）") },
+            ]}
           />
           <Button variant="secondary" size="sm" className="cp-pill" aria-expanded={fields} onClick={() => setFields(!fields)}>
             {fields ? t("收起") : set ? t("修改") : t("填写")}
@@ -793,9 +802,9 @@ function AiModel({ s, open }: { s: Settings; open: boolean }) {
       </Row>
       <Collapse open={fields}>
         <div className="cp-set-fields">
-          <LazyField k="llmBaseUrl" value={s.llmBaseUrl} label={t("接口地址")} placeholder="https://api.deepseek.com" />
-          <LazyField k="llmModel" value={s.llmModel} label={t("模型")} placeholder={preset?.placeholder ?? "deepseek-flash"} />
-          <KeyField hint={s.llmKeyHint ?? ""} local={!!preset?.local} />
+          {!preset?.codex && <LazyField k="llmBaseUrl" value={s.llmBaseUrl} label={t("接口地址")} placeholder="https://api.deepseek.com" />}
+          <LazyField k="llmModel" value={s.llmModel} label={preset?.codex ? t("模型（留 default 用默认）") : t("模型")} placeholder={preset?.placeholder ?? "deepseek-flash"} />
+          {!preset?.codex && <KeyField hint={s.llmKeyHint ?? ""} local={!!preset?.local} />}
           <div className="cp-set-test">
             <Button variant="secondary" size="sm" className="cp-pill" disabled={!set || test.st === "run"} onClick={runTest}>
               {test.st === "run" ? t("正在测试") : t("测试连接")}
@@ -807,9 +816,11 @@ function AiModel({ s, open }: { s: Settings; open: boolean }) {
                   : t("连上了 · {s} 秒 · 不能看图，整理时只看文字", { s: (test.ms / 1000).toFixed(1) })
                 : test.st === "err"
                   ? test.msg
-                  : plain
-                    ? t("这个地址不加密（http），密钥和发过去的内容在网络上别人看得到")
-                    : t("密钥只存在这台电脑上，只发给上面这个地址")}
+                  : preset?.codex
+                    ? t("直接调用本机已登录的 Codex CLI，不需要填 API 密钥")
+                    : plain
+                      ? t("这个地址不加密（http），密钥和发过去的内容在网络上别人看得到")
+                      : t("密钥只存在这台电脑上，只发给上面这个地址")}
             </span>
           </div>
         </div>
