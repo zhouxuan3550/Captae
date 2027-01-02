@@ -1,0 +1,61 @@
+{
+  "version": "1.2.0",
+  "notes": {
+    "zh-CN": [
+      "**macOS 原生毛玻璃侧栏**：主窗口侧栏换用系统原生毛玻璃材质，自动随桌面壁纸与深浅色外观透色；全屏播放或开启系统「降低透明度」时自动退回实色",
+      "**素材库封面悬停扫帧**：把鼠标停在视频封面上左右轻扫，不用点开就能快速浏览画面，同时复用已有预览帧缓存",
+      "**开箱即用 Metal 语音转写**：macOS 安装包内置静态编译的 whisper-cli（Apple Silicon 内嵌 Metal 加速），无需安装 Homebrew 或 Python 即可高速生成字幕",
+      "**更顺滑、更省电的界面响应**：优化下载期顶栏与侧栏局部刷新、素材库多选复用缓存，以及原生播放器静止与全屏时停止后台帧轮询",
+      "**安全与体积改进**：加固浏览器插件会话隔离与解析缓存边界，精简安装包体积，同时补齐插件网页部件与剪贴板卡片的深色适配"
+    ],
+    "en": [
+      "**Native macOS sidebar vibrancy**: the sidebar now uses native macOS translucency that adapts to your wallpaper and light/dark appearance, automatically falling back to solid color in full screen or with Reduce Transparency enabled",
+      "**Hover frame scrubbing in Library**: hover over a video cover and move your cursor across it to preview frames without opening the detail view, reusing cached preview frames",
+      "**Built-in Metal speech transcription**: the macOS installer now bundles a statically linked whisper-cli with embedded Metal shaders on Apple Silicon, so fast subtitle generation works out of the box without Homebrew or Python",
+      "**Smoother, lower-power UI**: isolated sidebar and topbar updates during downloads, restored grid card memoization and per-item caching, and stopped idle player frame polling when paused or in full screen",
+      "**Security and package polish**: hardened extension session isolation and probe cache boundaries, trimmed installer size, and finished dark-mode polish for extension widgets and clipboard cards"
+    ],
+    "zh-TW": [
+      "**macOS 原生毛玻璃側欄**：主視窗側欄換用系統原生毛玻璃材質，自動隨桌面桌布與深淺色外觀透色；全螢幕播放或開啟系統「減少透明度」時自動退回實色",
+      "**素材庫封面懸停掃幀**：把滑鼠停在影片封面上左右輕掃，不用點開就能快速瀏覽畫面，同時複用已有預覽幀快取",
+      "**開箱即用 Metal 語音轉寫**：macOS 安裝檔內建靜態編譯的 whisper-cli（Apple Silicon 內嵌 Metal 加速），無須安裝 Homebrew 或 Python 即可高速產生字幕",
+      "**更順滑、更省電的介面回應**：最佳化下載期頂欄與側欄局部重新整理、素材庫多選複用快取，以及原生播放器靜止與全螢幕時停止背景幀輪詢",
+      "**安全與體積改進**：加固瀏覽器擴充功能工作階段隔離與解析快取邊界，精簡安裝檔體積，同時補齊擴充功能網頁元件與剪貼簿卡片的深色適配"
+    ],
+    "ja": [
+      "**macOS ネイティブの半透明サイドバー**：メインウィンドウのサイドバーにシステム標準の半透明マテリアルを採用し、壁紙とライト／ダーク外観に自動でなじみます。フルスクリーン時や「透明度を下げる」が有効な場合は自動で不透明に戻ります",
+      "**ライブラリでのホバー・フレームプレビュー**：動画サムネイルにカーソルを合わせて左右に動かすだけで、詳細を開かずにキャッシュ済みのフレームを素早く確認できます",
+      "**すぐ使える Metal 音声文字起こし**：macOS インストーラーに静的リンク済みの whisper-cli（Apple Silicon では Metal シェーダー内蔵）を同梱し、Homebrew や Python なしで高速に字幕を生成できます",
+      "**より滑らかで省電力な UI**：ダウンロード中のトップバーとサイドバーの再描画を局所化し、ライブラリカードのキャッシュ分離と、静止・フルスクリーン時の不要なフレーム監視停止を行いました",
+      "**セキュリティとパッケージ改善**：ブラウザ拡張のセッション分離とキャッシュ境界を強化し、インストーラーサイズを削減したほか、拡張ウィジェットやクリップボードカードのダーク外観を整えました"
+    ],
+    "ko": [
+      "**macOS 네이티브 반투명 사이드바**: 메인 창 사이드바에 시스템 기본 반투명 재질을 적용해 배경화면과 라이트/다크 외관에 자연스럽게 어우러지며, 전체 화면이거나 '투명도 줄이기'를 켜면 자동으로 불투명 색상으로 전환됩니다",
+      "**라이브러리 썸네일 호버 프레임 미리보기**: 동영상 커버 위에 마우스를 올리고 좌우로 움직이면 상세 화면을 열지 않고도 캐시된 프레임을 빠르게 훑어볼 수 있습니다",
+      "**바로 쓰는 Metal 음성 전사**: macOS 설치 파일에 정적 빌드된 whisper-cli(Apple Silicon용 Metal 셰이더 내장)를 포함해 Homebrew나 Python 없이도 빠르게 자막을 생성할 수 있습니다",
+      "**더 부드럽고 전력 소모가 적은 UI**: 다운로드 중 상단 바와 사이드바의 부분 갱신을 최적화하고, 라이브러리 카드 캐시를 항목별로 분리했으며, 정지 및 전체 화면 상태에서 불필요한 프레임 폴링을 중단했습니다",
+      "**보안 및 패키지 개선**: 브라우저 확장 세션 격리와 분석 캐시 경계를 강화하고 설치 파일 크기를 줄였으며, 확장 위젯과 클립보드 카드의 다크 모드 마감을 보완했습니다"
+    ],
+    "de": [
+      "**Native macOS-Seitenleiste mit Transparenz**: Die Seitenleiste nutzt nun natives macOS-Vibrancy-Material, das sich automatisch an Hintergrundbild sowie helles und dunkles Erscheinungsbild anpasst und im Vollbild oder bei „Transparenz reduzieren“ wieder deckend wird",
+      "**Frame-Vorschau beim Überfahren in der Mediathek**: Fahre mit der Maus über ein Videocover, um zwischengespeicherte Einzelbilder direkt durchzuscrollen, ohne die Detailansicht zu öffnen",
+      "**Metal-Sprachtranskription direkt einsatzbereit**: Das macOS-Installationspaket enthält jetzt eine statisch gebaute whisper-cli mit eingebetteten Metal-Shadern für Apple Silicon, sodass schnelle Untertitelerstellung ohne Homebrew oder Python funktioniert",
+      "**Flüssigere und sparsamere Oberfläche**: Aktualisierungen in Kopfzeile und Seitenleiste während Downloads wurden isoliert, das Caching einzelner Mediathek-Karten getrennt und unnötiges Frame-Polling im Leerlauf und Vollbild abgeschaltet",
+      "**Sicherheit und Paketgröße**: Sitzungsisolierung der Browser-Erweiterung und Analyse-Cache-Grenzen wurden gehärtet, die Installationsgröße reduziert und der Dunkelmodus für Erweiterungs-Widgets sowie Zwischenablage-Karten abgerundet"
+    ],
+    "es": [
+      "**Barra lateral translúcida nativa en macOS**: la barra lateral ahora usa el material translúcido nativo de macOS, que se adapta al fondo de pantalla y al aspecto claro u oscuro, y vuelve a color sólido en pantalla completa o con «Reducir transparencia»",
+      "**Vista previa de fotogramas al pasar el ratón**: sitúa el cursor sobre la portada de un vídeo en la biblioteca y muévelo a los lados para recorrer fotogramas en caché sin abrir el panel de detalles",
+      "**Transcripción con Metal lista para usar**: el instalador de macOS incluye ahora whisper-cli compilado de forma estática con shaders Metal integrados en Apple Silicon para generar subtítulos a alta velocidad sin Homebrew ni Python",
+      "**Interfaz más fluida y eficiente**: se han aislado las actualizaciones de la barra superior y lateral durante las descargas, optimizado el caché por elemento en la biblioteca y detenido el sondeo de fotogramas en reposo y pantalla completa",
+      "**Mejoras de seguridad y tamaño**: se ha reforzado el aislamiento de sesión de la extensión y los límites de caché de análisis, reducido el tamaño del instalador y completado el modo oscuro en los widgets de la extensión y las tarjetas del portapapeles"
+    ],
+    "fr": [
+      "**Barre latérale translucide native sur macOS** : la barre latérale adopte désormais le matériau translucide natif de macOS, qui s'adapte au fond d'écran et à l'apparence claire ou sombre, tout en redevenant opaque en plein écran ou avec « Réduire la transparence »",
+      "**Aperçu d'images au survol dans la bibliothèque** : survolez la vignette d'une vidéo et déplacez le curseur horizontalement pour parcourir les images en cache sans ouvrir la fiche détaillée",
+      "**Transcription vocale Metal prête à l'emploi** : l'installateur macOS embarque désormais whisper-cli compilé statiquement avec shaders Metal intégrés sur Apple Silicon, pour générer des sous-titres rapidement sans Homebrew ni Python",
+      "**Interface plus fluide et plus sobre** : les mises à jour de la barre supérieure et de la barre latérale pendant les téléchargements sont isolées, le cache des cartes est cloisonné par élément et le sondage d'images est coupé au repos et en plein écran",
+      "**Sécurité et taille du paquet** : l'isolation des sessions de l'extension et les frontières du cache d'analyse ont été renforcées, la taille de l'installateur réduite et le mode sombre peaufiné sur les widgets d'extension et cartes du presse-papiers"
+    ]
+  }
+}
